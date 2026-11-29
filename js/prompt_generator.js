@@ -3,7 +3,7 @@ import { api } from "../../scripts/api.js";
 import { mountCard } from "./fbui/card.js";
 import { toast } from "./fbui/comfy.js";
 import { button, helpBadge, ICONS } from "./fbui/controls.js";
-import { chainCallback, el } from "./fbui/dom.js";
+import { chainCallback, el, keepKeyInField } from "./fbui/dom.js";
 import { FONT, ROW_HEIGHT } from "./fbui/theme.js";
 import { findWidget, hideInputsInDef, hideWidget } from "./fbui/widgets.js";
 import { showThumbnailBrowser } from "./prompt_browser.js";
@@ -15,18 +15,18 @@ const TEXT_MIN_HEIGHT = 90;
 const CSS_ID = "pg-css-v1";
 const TWO = "display:grid;grid-template-columns:repeat(2,minmax(0,1fr))";
 
-const ENGINE_LABELS = { llama: "Llama", native: "Native" };
+const ENGINE_LABELS = { native: "Native", llama: "Llama" };
 const ENGINE_TITLES = {
-    llama: "A llama.cpp or Ollama server runs a GGUF model (Prompt Manager settings choose which).",
-    native: "ComfyUI runs a .safetensors text encoder from models/text_encoders/LLM itself, as a connected CLIP would.",
+    native: "ComfyUI runs a .safetensors text encoder from models/text_encoders itself. Recommended: Comfy manages its memory.",
+    llama: "A llama.cpp server runs a GGUF model.",
 };
 
 const GUIDE = [
     "Pick a system prompt with ◀ ▶ or click its name to browse them.",
     "Write a prompt, connect an image, or both.",
-    ["Llama", "a llama.cpp or Ollama server runs a GGUF model."],
-    ["Native", "ComfyUI runs a .safetensors text encoder from models/text_encoders/LLM (the folder is a Prompt Manager setting)."],
-    ["Unload after", "stop the server, or drop the native model, when the run ends."],
+    ["Native", "ComfyUI runs any .safetensors text encoder in models/text_encoders. Recommended, for the memory handling."],
+    ["Llama", "a llama.cpp server runs a GGUF model, if you prefer that."],
+    ["Unload after", "drop the native model, or stop the llama server, when the run ends."],
     ["Clear VRAM", "free VRAM before and after a Llama run."],
 ];
 
@@ -149,12 +149,14 @@ function systemPromptBar(node) {
 function textPanel(name, placeholder) {
     return (node, card) => {
         const area = el("textarea", "fbui-text pg-text");
-        area.spellcheck = false;
+        // Spelling and grammar underlines, as on Prompt Manager's prompt box.
+        area.spellcheck = true;
         area.addEventListener("input", () => card.setWidget(name, area.value, { settle: false }));
         area.addEventListener("change", () => card.setWidget(name, area.value));
         // Typing and selecting here must not drag the node or reach the canvas.
+        // Ctrl/Cmd+Up/Down is left for ComfyUI, which weights the selected words.
         area.addEventListener("pointerdown", (event) => event.stopPropagation());
-        area.addEventListener("keydown", (event) => event.stopPropagation());
+        area.addEventListener("keydown", keepKeyInField);
         return {
             element: area,
             sync(values) {
@@ -193,7 +195,58 @@ function chipPair(...chips) {
 }
 
 // A model by its file name alone: no folder, no extension.
-const modelLabel = (value) => String(value).split(/[\\/]/).pop().replace(/\.(gguf|safetensors)$/i, "");
+const pathParts = (path) => String(path).split(/[\\/]/);
+const modelLabel = (value) => pathParts(value).pop().replace(/\.(gguf|safetensors)$/i, "");
+
+// Folder heading for a text encoder, the way Load Model groups a path:
+// "Krea2 / Edit" above the file name. A file sitting in text_encoders itself
+// goes under that folder name.
+const SELECT_DEFAULT = "(use default)";
+const SELECT_MODEL = "(select model)";
+const ENCODER_PLACEHOLDERS = new Set([SELECT_DEFAULT, SELECT_MODEL, "(Use Default)", "(Use Defaults)", "(Select Model)", "Select Default"]);
+
+function preferredNativeModel() {
+    const value = app?.ui?.settings?.getSettingValue?.("PromptManager.PreferredNativeModel");
+    const raw = value && typeof value === "object" ? (value.value ?? value.text ?? "") : value;
+    if (raw == null || raw === "" || raw === "(None)" || raw === "Default (auto-select)") return "";
+    return String(raw);
+}
+
+// The list is built when the node is created, which can be after the preference
+// was saved and before a settings refresh sees the node. Shape it here.
+function applyNativeEncoderChoices(node) {
+    const widget = findWidget(node, "text_encoder");
+    const options = widget?.options;
+    if (!options || typeof options.values === "function" || !Array.isArray(options.values)) return;
+    const models = options.values.filter((value) => value && !ENCODER_PLACEHOLDERS.has(value));
+    const placeholder = preferredNativeModel() ? SELECT_DEFAULT : SELECT_MODEL;
+    options.values = [placeholder, ...models];
+    if (widget.value == null || widget.value === "" || ENCODER_PLACEHOLDERS.has(widget.value)) widget.value = placeholder;
+    node._pg?.card?.refresh?.();
+}
+
+function watchNativePreference() {
+    if (watchNativePreference.installed || !app?.ui?.settings?.addEventListener) return;
+    watchNativePreference.installed = true;
+    app.ui.settings.addEventListener("PromptManager.PreferredNativeModel.change", () => {
+        const seen = new Set();
+        const walk = (graph) => {
+            if (!graph || seen.has(graph)) return;
+            seen.add(graph);
+            for (const node of graph.nodes ?? []) {
+                const kind = node?.comfyClass || node?.constructor?.comfyClass || node?.type;
+                if (kind === NODE_NAME) applyNativeEncoderChoices(node);
+                if (node?.subgraph) walk(node.subgraph);
+            }
+        };
+        walk(app.graph);
+    });
+}
+
+function encoderGroup(value) {
+    if (!value || ENCODER_PLACEHOLDERS.has(value)) return null;
+    return pathParts(value).slice(0, -1).join(" / ") || "text_encoders";
+}
 
 const isNative = (node) => findWidget(node, "engine")?.value === "native";
 
@@ -201,6 +254,8 @@ const isNative = (node) => findWidget(node, "engine")?.value === "native";
 
 function setupNode(node) {
     ensureCss();
+    watchNativePreference();
+    applyNativeEncoderChoices(node);
     const pg = { busy: false };
     node._pg = pg;
     for (const name of ["system_prompt", "prompt"]) hideWidget(findWidget(node, name));
@@ -211,7 +266,7 @@ function setupNode(node) {
             { group: "options", label: "Options" },
             { group: "options", widget: "engine", label: "Engine", kind: "segment", labels: ENGINE_LABELS, titles: ENGINE_TITLES },
             { group: "options", widget: "model", label: "Model", kind: "select", labels: modelLabel, when: (values) => values.engine !== "native" },
-            { group: "options", widget: "text_encoder", label: "Model", kind: "select", labels: modelLabel, when: (values) => values.engine === "native" },
+            { group: "options", widget: "text_encoder", label: "Model", kind: "select", labels: modelLabel, groups: encoderGroup, when: (values) => values.engine === "native" },
             {
                 group: "options",
                 label: "Output",
@@ -239,6 +294,7 @@ function setupNode(node) {
     chainCallback(findWidget(node, "system_prompt"), "callback", () => pg.card.refresh());
     helpBadge(node, GUIDE);
     chainCallback(node, "onConfigure", () => {
+        applyNativeEncoderChoices(node);
         // Legacy labels such as "Enhance Prompt (Image)" migrate at once so an immediate queue never sends them.
         const widget = findWidget(node, "system_prompt");
         if (!String(widget?.value ?? "").includes(" / ")) {

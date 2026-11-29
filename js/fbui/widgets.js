@@ -2,9 +2,9 @@
 // node.widgets, so widgets_values keeps its order and saved workflows load
 // unchanged; only its rendering collapses.
 //
-// The classic canvas lays widgets out by computeSize / computeLayoutSize and
-// paints them with draw, so those are zeroed. Nodes 2.0 filters its widget
-// list on `widget.options.hidden`, so that flag is set too.
+// The hidden flag does the rendering work in both renderers: the classic canvas
+// skips an extension-suppressed widget in getLayoutWidgets and isWidgetRowVisible,
+// and Nodes 2.0 filters its widget list on `widget.options.hidden`.
 
 const STASH = Symbol.for("fbui.hiddenWidget");
 const PAINT_KEYS = ["computeSize", "computeLayoutSize", "draw"];
@@ -39,8 +39,14 @@ export function hideWidget(widget) {
   } catch {
     widget.options = options;
   }
-  widget.computeSize = () => [0, -4];
-  widget.computeLayoutSize = () => ({ minWidth: 0, minHeight: 0 });
+  // The hidden flag alone takes the widget out of both renderers' layout
+  // (getLayoutWidgets skips an extension-suppressed widget, drawWidgets asks
+  // isWidgetRowVisible), so the size hooks are deleted rather than stubbed.
+  // Stubbing them was not harmless: the new UI copies a widget's render state
+  // onto a promoted subgraph input, where a computeLayoutSize reads as "this row
+  // takes the node's spare height" and stretches the whole widgets grid.
+  delete widget.computeSize;
+  delete widget.computeLayoutSize;
   widget.draw = () => {};
   if (widget.element) widget.element.style.display = "none";
   return true;

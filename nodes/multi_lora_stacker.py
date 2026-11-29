@@ -152,6 +152,22 @@ def _build_lora_stack(loras_json):
     return stack, trigger_words
 
 
+def _widget_entries(stack):
+    """The LoRA Manager rows for one slot: name, strength, clip strength, on."""
+    entries = []
+    for path, strength, clip_strength in coerce_lora_stack(stack):
+        name = str(path).replace("\\", "/").strip()
+        if not name:
+            continue
+        entries.append({
+            "name": name,
+            "strength": strength,
+            "clipStrength": clip_strength,
+            "active": True,
+        })
+    return entries
+
+
 class MultiLoraStackerLM:
     """Multi-slot LoRA stacker with per-slot and combined stack outputs."""
 
@@ -175,6 +191,13 @@ class MultiLoraStackerLM:
                     "max": 4,
                     "tooltip": "Number of LoRA stacks to expose and combine.",
                 }),
+                "replace_from_input": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "When on, a run replaces the stacks shown here with the connected multi_lora_stack.",
+                }),
+                "multi_lora_stack": ("MULTI_LORA_STACK", {
+                    "tooltip": "The same multi_lora_stack this node outputs. With Replace on, a run copies it into the stacks.",
+                }),
             },
         }
 
@@ -184,7 +207,8 @@ class MultiLoraStackerLM:
     DESCRIPTION = (
         "Multi-slot LoRA stacker with a visual 4-panel UI (A / B / C / D). "
         "Outputs one MULTI_LORA_STACK payload plus one combined LORA_STACK "
-        "containing A+B+C+D in order."
+        "containing A+B+C+D in order. With Replace on, a connected multi_lora_stack "
+        "replaces the stacks shown on the node."
     )
 
     def stack_multi(
@@ -194,16 +218,27 @@ class MultiLoraStackerLM:
         loras_state_c="[]",
         loras_state_d="[]",
         stack_count=2,
+        replace_from_input=False,
+        multi_lora_stack=None,
         **kwargs,
     ):
-        stack_a, triggers_a = _build_lora_stack(loras_state_a)
-        stack_b, triggers_b = _build_lora_stack(loras_state_b)
-        stack_c, triggers_c = _build_lora_stack(loras_state_c)
-        stack_d, triggers_d = _build_lora_stack(loras_state_d)
-
-        count = max(1, min(4, int(stack_count or 2)))
-        slot_stacks = [stack_a, stack_b, stack_c, stack_d]
-        slot_triggers = [triggers_a, triggers_b, triggers_c, triggers_d]
+        replaced = None
+        if replace_from_input and multi_lora_stack is not None:
+            incoming = normalize_lora_slots(multi_lora_stack, "a")
+            replaced = {slot: _widget_entries(incoming[slot]) for slot in "abcd"}
+            built = {slot: _build_lora_stack(replaced[slot]) for slot in "abcd"}
+            slot_stacks = [built[slot][0] for slot in "abcd"]
+            slot_triggers = [built[slot][1] for slot in "abcd"]
+            occupied = [index for index, stack in enumerate(slot_stacks) if stack]
+            count = (occupied[-1] + 1) if occupied else 1
+        else:
+            stack_a, triggers_a = _build_lora_stack(loras_state_a)
+            stack_b, triggers_b = _build_lora_stack(loras_state_b)
+            stack_c, triggers_c = _build_lora_stack(loras_state_c)
+            stack_d, triggers_d = _build_lora_stack(loras_state_d)
+            count = max(1, min(4, int(stack_count or 2)))
+            slot_stacks = [stack_a, stack_b, stack_c, stack_d]
+            slot_triggers = [triggers_a, triggers_b, triggers_c, triggers_d]
         slot_keys = ["a", "b", "c", "d"]
 
         multi_lora_stack = {}
@@ -218,7 +253,10 @@ class MultiLoraStackerLM:
                 multi_lora_stack[slot_keys[i]] = []
 
         trigger_words_text = ",, ".join(trigger_words) if trigger_words else ""
-        return (multi_lora_stack, combined_lora_stack, trigger_words_text)
+        result = (multi_lora_stack, combined_lora_stack, trigger_words_text)
+        if replaced is None:
+            return result
+        return {"ui": {"pm_replace": [{**replaced, "stack_count": count}]}, "result": result}
 
 
 class MultiLoraCombine:

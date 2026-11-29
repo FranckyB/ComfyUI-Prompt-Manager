@@ -1,5 +1,8 @@
 ﻿import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { toggleSwitch } from "./fbui/controls.js";
+import { notifyChange } from "./fbui/comfy.js";
+import { chainCallback } from "./fbui/dom.js";
 import { T } from "./fbui/theme.js";
 
 const NODE_CLASS = "MultiLoraStackerLM";
@@ -88,6 +91,7 @@ function ensureStyles() {
     display: inline-flex;
     align-items: center;
     justify-content: flex-start;
+    gap: 8px;
     position: absolute;
     left: 8px;
     top: -48px;
@@ -381,6 +385,42 @@ function applyVisibleStackCount(node) {
         if (!slot?.col) continue;
         slot.col.style.display = visible.has(slot.key) ? "flex" : "none";
     }
+}
+
+function syncReplaceToggle(node) {
+    node.__pmReplaceToggle?.set(Boolean(getWidgetByName(node, "replace_from_input")?.value));
+}
+
+function setReplaceFromInput(node, value) {
+    const widget = getWidgetByName(node, "replace_from_input");
+    const on = Boolean(value);
+    if (widget && widget.value !== on) {
+        widget.value = on;
+        widget.callback?.(on);
+    }
+    node.__pmReplaceToggle?.set(on);
+}
+
+// A run with Replace on sends the connected stacks back. Write them into the
+// saved slot state, and into the columns once the face exists.
+function applyIncomingStacks(node, payload) {
+    if (!node || !payload) return;
+    const lists = {
+        model_a: Array.isArray(payload.a) ? payload.a : [],
+        model_b: Array.isArray(payload.b) ? payload.b : [],
+        model_c: Array.isArray(payload.c) ? payload.c : [],
+        model_d: Array.isArray(payload.d) ? payload.d : [],
+    };
+    for (const slotDef of SLOT_DEFS) {
+        writeLorasState(ensureStateWidget(node, slotDef.state), lists[slotDef.key]);
+    }
+    if (Number.isFinite(Number(payload.stack_count))) {
+        const count = clampStackCount(payload.stack_count);
+        if (count !== getStackCount(node)) setStackCount(node, count);
+        else syncStackCountWidget(node, count);
+    }
+    if (typeof node.__pmMultiLmRefresh === "function") node.__pmMultiLmRefresh();
+    notifyChange();
 }
 
 function setStackCount(node, value) {
@@ -813,7 +853,17 @@ async function setupNodeUi(node) {
     stepper.appendChild(incBtn);
     stackControl.appendChild(stackLabel);
     stackControl.appendChild(stepper);
-    topbar.appendChild(stackControl);
+    const replaceControl = document.createElement("div");
+    replaceControl.className = "pm-multi-lm-stack-control";
+    const replaceLabel = document.createElement("div");
+    replaceLabel.className = "pm-multi-lm-stack-label";
+    replaceLabel.textContent = "Replace";
+    const replaceToggle = toggleSwitch({
+        title: "On: a run replaces these stacks with the connected multi_lora_stack.",
+        onPick: (value) => setReplaceFromInput(node, value),
+    });
+    replaceControl.append(replaceLabel, replaceToggle.root);
+    topbar.append(stackControl, replaceControl);
     root.appendChild(topbar);
 
     // 4-column LoRA grid
@@ -838,12 +888,14 @@ async function setupNodeUi(node) {
     node.__pmMultiLmSlots = slots;
     node.__pmMultiLmGrid = grid;
     node.__pmStackControl = { dec: decBtn, inc: incBtn, value: valueEl };
+    node.__pmReplaceToggle = replaceToggle;
     node.__pmMultiLmRoot = root;
     node.__pmMultiLmReady = true;
     node.__pmMultiLmRefresh = () => {
         refreshFromStoredValues(node);
         applyVisibleStackCount(node);
         updateStackControlUi(node);
+        syncReplaceToggle(node);
         syncStackCountWidget(node, getStackCount(node));
         updateActiveColumnHighlight(node);
     };
@@ -854,6 +906,7 @@ async function setupNodeUi(node) {
     hideStateWidgets(node);
     applyVisibleStackCount(node);
     updateStackControlUi(node);
+    syncReplaceToggle(node);
     updateActiveColumnHighlight(node);
     notifyHeightChange(node);
     applyNodeSizeConstraints(node);
@@ -939,6 +992,11 @@ app.registerExtension({
             return result;
         };
 
+        chainCallback(nodeType.prototype, "onExecuted", function (message) {
+            const payload = message?.pm_replace?.[0];
+            if (payload) applyIncomingStacks(this, payload);
+        });
+
         const onResize = nodeType.prototype.onResize;
         nodeType.prototype.onResize = function () {
             const result = onResize ? onResize.apply(this, arguments) : undefined;
@@ -962,6 +1020,7 @@ app.registerExtension({
             this.__pmMultiLmBridge = null;
             this.__pmMultiLmGrid = null;
             this.__pmStackControl = null;
+            this.__pmReplaceToggle = null;
             this.__pmMultiLmReady = false;
             this.__pmMultiLmRefresh = null;
             return onRemoved ? onRemoved.apply(this, arguments) : undefined;

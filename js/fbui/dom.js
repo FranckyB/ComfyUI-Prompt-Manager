@@ -42,11 +42,14 @@ export function keepDomWidgetWidthAuto(widget) {
   return widget;
 }
 
-// App shortcuts (Ctrl+Enter, Ctrl+S) go on to ComfyUI; every other key typed
-// in one of our fields stays in the field so the canvas never acts on it.
+// App shortcuts go on to ComfyUI. Ctrl/Cmd+Up/Down is one of them: it edits the
+// weight of the selected words, and ComfyUI listens for it on window. Every
+// other key typed in one of our fields stays in the field.
 const FIELD_EDIT_KEYS = new Set(["a", "c", "v", "x", "z", "y", "backspace", "delete", "arrowleft", "arrowright", "arrowup", "arrowdown", "home", "end"]);
 
 export function keepKeyInField(event) {
-  const appShortcut = (event.ctrlKey || event.metaKey) && !FIELD_EDIT_KEYS.has(String(event.key ?? "").toLowerCase());
+  const key = String(event.key ?? "").toLowerCase();
+  const attention = (event.ctrlKey || event.metaKey) && (key === "arrowup" || key === "arrowdown");
+  const appShortcut = attention || ((event.ctrlKey || event.metaKey) && !FIELD_EDIT_KEYS.has(key));
   if (!appShortcut) event.stopPropagation();
 }

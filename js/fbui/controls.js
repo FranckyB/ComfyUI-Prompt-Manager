@@ -3,7 +3,7 @@
 import { chainCallback, chainHandler, el } from "./dom.js";
 
 // button("Browse", { icon, title, primary, soft, danger, small, grow, onClick })
-// soft: the suite's blue action button (Save, New, More).
+// soft: an action on a button bar (Save, New, Import): grey plate, its trim.
 export function button(label, { icon = "", title = "", primary = false, soft = false, danger = false, small = false, grow = false, onClick = null } = {}) {
   const node = el("button", "fbui-btn");
   node.type = "button";

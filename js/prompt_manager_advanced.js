@@ -7306,8 +7306,8 @@ function getThumbnailFamilyDefaultSteps(familyKey) {
 }
 
 function _currentThumbnailStepsOverrides() {
-    // Read the live setting so edits from the settings panel apply immediately;
-    // fall back to the startup snapshot when settings are not ready yet.
+    // The Prompt Browser writes this map. Fall back to the startup snapshot
+    // when settings are not ready yet.
     try {
         const raw = app?.ui?.settings?.getSettingValue(THUMBNAIL_STEPS_SETTINGS_KEY);
         if (raw) return _parseThumbnailStepsOverrides(raw);

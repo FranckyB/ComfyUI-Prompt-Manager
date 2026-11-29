@@ -81,7 +81,7 @@ The three packs grew independently and each node builds its UI differently. Some
   - Phase 3: Save Image+ (review), Save Video+, Video Review (was LTX Review; shares `js/common/review.js`), Crop Image+.
   - Phase 4: Clip Stitcher, VACE Stitcher and LoRA List+ share `js/common/item_list.js` (LoRA List+ uses the shared file browser); Show as Text, Switch Any and the small nodes (`js/simple_cards.js`) are cards; Load Checkpoint+ / Diffusion Model+ / LoRA+ are cards that keep real paths.
   - Phase 5: the remap summary is a kit modal; the latent preview no longer reaches into `app.canvas._*`.
-  - Legacy: Crop Audio+, Load LTX Latent File, LTX Review Preview.
+  - Legacy: Load LTX Latent File, LTX Review Preview.
 - **Left native on purpose:** Prompt Batcher (three multiline texts; the card has no multiline row), Get Video Components+ and If Any (no settings).
 - **Next:** sync the kit into Prompt-Manager, then H3RefModPicker.
 

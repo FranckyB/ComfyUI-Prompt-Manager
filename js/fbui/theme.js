@@ -8,7 +8,7 @@
 // Bump once per release that changes the CSS below (against the last pushed
 // value, not per local edit). Two packs shipping the same version inject one
 // stylesheet; different versions both inject and the later wins.
-export const KIT_VERSION = 17;
+export const KIT_VERSION = 21;
 
 export const T = Object.freeze({
   brand: "#4299e1",          // the one accent: picked segment, switch on, focus ring
@@ -45,6 +45,8 @@ export const T = Object.freeze({
   maskInk: "#ff3b3b",         // painted mask, drawn at half strength
   plate: "#1d232b",           // footnote bar and lists: neutral slate (media frames use card, as text areas)
   plateEdge: "#323a45",       // their 1px trim
+  action: "#222222",          // an action bar (Save, New, Import): dark grey plate …
+  actionEdge: "#444444",      // … and its trim
 });
 
 export const FONT = `system-ui,-apple-system,"Segoe UI",Roboto,sans-serif`;
@@ -70,7 +72,12 @@ const CHEVRON = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/sv
 
 export function kitCss() {
   return `
-.fbui-card{position:relative;box-sizing:border-box;width:100%;height:100%;display:flex;flex-direction:column;gap:${ROW_GAP}px;padding:${CARD_PADDING}px 12px;overflow:hidden;border-radius:${RADIUS_CARD}px;background:${T.card};font:12px/1.3 ${FONT};color:${T.inkSoft};pointer-events:none}
+/* The face of a node: the card ground that surrounds everything below its
+   title. A mountCard card and a node's own DOM panel (Prompt Composer's grid)
+   both take it, so no node sits bare on the node background. */
+.fbui-card,.fbui-body{position:relative;box-sizing:border-box;width:100%;height:100%;overflow:hidden;border-radius:${RADIUS_CARD}px;background:${T.card};font:12px/1.3 ${FONT};color:${T.inkSoft};padding:${CARD_PADDING}px 12px}
+.fbui-body{min-height:0}
+.fbui-card{display:flex;flex-direction:column;gap:${ROW_GAP}px;pointer-events:none}
 .fbui-row{display:grid;grid-template-columns:minmax(0,min(var(--fbui-label-w,24%),40%)) 1fr;align-items:center;gap:10px;height:${ROW_HEIGHT}px;flex:none;pointer-events:auto}
 .fbui-row.wide{grid-template-columns:1fr}
 .fbui-card .hidden{display:none!important}
@@ -113,11 +120,20 @@ export function kitCss() {
 .fbui-switch.on .word{color:${T.ink}}
 .fbui-switch:hover .track::after{background:${T.inkHover}}
 .fbui-switch:focus-visible{outline:2px solid ${T.brand};outline-offset:1px;border-radius:${RADIUS_XS}px}
-.fbui-select{width:100%;height:${ROW_HEIGHT}px;padding:0 24px 0 8px;box-sizing:border-box;border:1px solid transparent;border-radius:${RADIUS}px;background:${T.fill} ${CHEVRON} no-repeat right 9px center;color:${T.ink};font:500 12px ${FONT};appearance:none;-webkit-appearance:none;cursor:pointer;overflow:hidden;text-overflow:ellipsis;min-width:0}
+/* A dropdown never sizes a card: width:0 with grow fills the row the same
+   way width:100% did, but contributes nothing of its own to the card's
+   intrinsic width. Nodes 2.0 lays a node out by its content, so a select
+   holding a list of long model paths used to push the node wide. */
+.fbui-select{width:0;flex:1 1 0;height:${ROW_HEIGHT}px;padding:0 24px 0 8px;box-sizing:border-box;border:1px solid transparent;border-radius:${RADIUS}px;background:${T.fill} ${CHEVRON} no-repeat right 9px center;color:${T.ink};font:500 12px ${FONT};appearance:none;-webkit-appearance:none;cursor:pointer;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .fbui-select:hover{background-color:${T.fillHover}}
 .fbui-select:focus-visible{outline:2px solid ${T.brand};outline-offset:1px}
 .fbui-select option{background:${T.panel};color:${T.ink}}
 .fbui-text{width:100%;height:${ROW_HEIGHT}px;padding:0 8px;box-sizing:border-box;border:1px solid transparent;border-radius:${RADIUS}px;background:${T.fill};color:${T.ink};font:12px ${FONT};min-width:0}
+/* Same for a card's text box and its scrub read-out: the browser gives an <input>
+   a default width of its own (~150px), which a card would otherwise inherit as
+   its content width. Only the ones inside a card row: a card's own textarea panel
+   and the browser toolbars keep width:100%. */
+.fbui-field>input.fbui-text,.fbui-control>input.fbui-text{width:0;flex:1 1 0}
 .fbui-text:focus{outline:none;border-color:${T.brand}}
 textarea.fbui-text{background:${T.card};border-color:${T.plateEdge};font-size:13px;line-height:1.45}
 .fbui-text.entry{flex:none;height:30px;background:${T.card};border-color:${T.plateEdge};font-size:13px}
@@ -129,9 +145,14 @@ textarea.fbui-text{background:${T.card};border-color:${T.plateEdge};font-size:13
 .fbui-btn:disabled{opacity:.45;cursor:default}
 .fbui-card [hidden],.fbui-overlay [hidden],.fbui-btn[hidden]{display:none!important}
 .fbui-btn.grow{flex:1 1 0;min-width:0}
-/* soft: the suite's blue action button; on: a tool that is enabled but not the one in use. Same look. */
-.fbui-btn.on,.fbui-btn.soft{background:${T.brandSoft};color:${T.brandInk}}
-.fbui-btn.soft:hover{background:${T.brandSoftHover};color:${T.ink}}
+/* A button that is squeezed shortens its words instead of spilling them out. */
+.fbui-btn>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* on: a tool that is enabled but not the one in use. */
+.fbui-btn.on{background:${T.brandSoft};color:${T.brandInk}}
+/* soft: the words on an action bar (Save, New, Import): a dark grey plate and
+   its trim, full-size words. No accent, so a bar of them reads as one group. */
+.fbui-btn.soft{background:${T.action};border-color:${T.actionEdge};color:${T.ink};font-size:13px}
+.fbui-btn.soft:hover{background:${T.fill};color:${T.inkHover}}
 .fbui-btn.primary{background:${T.lit};box-shadow:inset 0 0 0 1px ${T.brand};color:${T.litInk}}
 .fbui-btn.primary:hover{filter:brightness(1.1)}
 .fbui-btn.danger:hover{background:${T.dangerSoft};color:${T.dangerInk}}
@@ -160,7 +181,7 @@ textarea.fbui-text{background:${T.card};border-color:${T.plateEdge};font-size:13
 .fbui-chip.danger{background:${T.dangerSoft};color:${T.dangerInk}}
 .fbui-scrub{display:flex;width:100%;height:${ROW_HEIGHT}px;box-sizing:border-box;border:1px solid transparent;border-radius:${RADIUS}px;background:${T.fill};overflow:hidden;flex:1 1 0;min-width:0;color:${T.ink};font:500 12px ${FONT};font-variant-numeric:tabular-nums}
 .fbui-scrub:focus-within{border-color:${T.brand}}
-.fbui-scrub>.fbui-scrub-input{flex:1 1 auto;min-width:0;width:100%;height:100%;border:none;padding:0;margin:0;background:transparent;color:inherit;text-align:center;cursor:ew-resize;user-select:none;font:inherit;outline:none;border-radius:0}
+.fbui-scrub>.fbui-scrub-input{flex:1 1 auto;min-width:0;width:0;height:100%;border:none;padding:0;margin:0;background:transparent;color:inherit;text-align:center;cursor:ew-resize;user-select:none;font:inherit;outline:none;border-radius:0}
 .fbui-scrub>.fbui-scrub-input:focus{cursor:text;user-select:text}
 .fbui-scrub>.fbui-scrub-unit{flex:none;align-self:center;color:${T.faint};font:600 10px ${FONT};letter-spacing:.04em;text-transform:uppercase;text-align:center;user-select:none;pointer-events:none}
 .fbui-scrub>.fbui-scrub-step{flex:none;width:14px;display:flex;flex-direction:column;background:${T.fillHover}}

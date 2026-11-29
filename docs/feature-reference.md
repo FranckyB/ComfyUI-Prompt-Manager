@@ -47,7 +47,7 @@ A simpler no frills version that supports only Prompts. (This is the OG node)
 
 
 ### Prompt Generator
-Generates prompts using a local LLM. Supports either Llama.cpp or Ollama, but can also be used directly with Comfy's Text encoders.
+Generates prompts with ComfyUI's own text encoders (the Native engine, the default, and the one recommended for memory use). It lists every `.safetensors` in `models/text_encoders`, grouped by folder. Llama.cpp is still available if you prefer a GGUF model.
 Allows downloading of 3 different sizes of Unsloth's Qwen 3.5, but users are free to add more models in models/gguf. If found, the add-on will list them. (Refresh when adding new ones)
 
 - Comes with a bundle of pre-made System Prompts. 
@@ -56,16 +56,16 @@ Allows downloading of 3 different sizes of Unsloth's Qwen 3.5, but users are fre
 - I highly recommend using the **rgthree add-on** and enable *"Auto Nest Subdirectories in Menus"*. This will display categories as submenus.
 - Options to output in JSON format and enable Thinking mode.
 - The stop_server_after toggle:
-  - Kills Llama.cpp after generating the prompt
-  - Tries to force Ollama to unload the current model
+  - Drops the native text encoder, or stops llama.cpp, after generating the prompt
 - The clear_vram_on_run toggle:
   - Unloads Comfy's model from memory before generating the prompt
   - Clears Vram again once the prompt is generated.
   - It is recommended to leave on, unless you are using small models
-- Both Stop_server and clear_vram are ignored when using Text encoders, as we instead let Comfy manage the VRAM.
+- On the Native engine, Clear VRAM is skipped and ComfyUI makes room for the text encoder itself. Unload after still drops that encoder when the run ends.
 - Expected llama.cpp startup failures log one actionable summary without a console traceback. Enable **Show everything in Console** in Prompt Generator Options and retry to see the traceback, full launch command, and server stderr. The workflow still fails normally, and unexpected errors retain their tracebacks.
 - Lastly, the **Model Selection**:
-  - (Use Default): Uses the default model set in preferences, or the first found, if not set.
+  - Llama, (use default): uses the preferred Llama model, or the first one found when that preference is left on auto-select.
+  - Native: (use default) only when Preferred Native Model is set. Otherwise the first choice is (select model). A run with nothing selected warns you to pick an encoder or set one in settings. It does not take the first file in the folder.
   - Missing saved model selections fall back to the default selection with a console warning. If no suitable model is available, generation still reports an error.
   - 3 Different Quant size of Qwen 3.5 can be automatically downloaded.
   - Any models you add in models/gguf, or any custom folder if set in preferences.

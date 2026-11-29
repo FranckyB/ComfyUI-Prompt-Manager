@@ -1,5 +1,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { button, segmented } from "./fbui/controls.js";
+import { ensureKitCss, RADIUS_CARD, ROW_HEIGHT, T } from "./fbui/theme.js";
 import { PM_UI_PALETTE as UI } from "./ui_palette.js";
 import { DEFAULT_THUMBNAIL, showInfo, showConfirm } from "./prompt_manager_advanced.js";
 import { showThumbnailBrowser } from "./prompt_browser.js";
@@ -921,8 +923,9 @@ function ensureComposerDragStyles() {
 
 .pm-composer-zoom-row {
     position: absolute;
-    right: 2px;
-    bottom: 2px;
+    /* Inside the canvas well's bottom-right corner, off its rounded trim. */
+    right: 4px;
+    bottom: 4px;
     display: flex;
     align-items: center;
     padding: 1px 3px;
@@ -1496,51 +1499,38 @@ function ensureHiddenComposerWidgets(node) {
 function ensureComposerUi(node) {
     if (node._composerUiAttached) return;
     ensureComposerDragStyles();
+    // The kit sheet, since the mode segments and the JSON buttons are kit parts.
+    ensureKitCss();
 
     const root = document.createElement("div");
+    // The kit's card ground: every FB node's face sits on this panel, so the
+    // inputs, the modes, the canvas and the JSON bar are read as one surface.
+    root.className = "fbui-body";
     root.style.cssText = `
         display: flex;
         flex-direction: column;
-        width: 100%;
-        height: 100%;
-        min-height: 0;
-        box-sizing: border-box;
         margin-top: -6px;
-        padding: 0;
-        overflow: hidden;
-        position: relative;
     `;
 
     const switchRow = document.createElement("div");
     switchRow.style.cssText = `
         display: flex;
         align-items: center;
-        justify-content: space-between;
         gap: 8px;
-        min-height: 22px;
         margin: 0 0 5px 0;
-        padding: 0 8px;
-        border: 1px solid rgba(78, 90, 108, 0.72);
-        border-radius: 10px;
-        background: rgba(34, 39, 48, 0.98);
-        box-sizing: border-box;
         flex: 0 0 auto;
     `;
+    // The Inputs caption says these three switches are what the connected
+    // inputs do.
     const secondarySwitchRow = document.createElement("div");
     secondarySwitchRow.style.cssText = `
         display: flex;
         align-items: center;
-        justify-content: space-between;
         gap: 8px;
-        min-height: 22px;
+        min-height: ${ROW_HEIGHT}px;
         margin: 0 0 5px 0;
-        padding: 0 8px;
-        border: 1px solid rgb(53, 118, 220);
-        border-radius: 4px;
-        background: rgb(32, 49, 74);
         box-sizing: border-box;
         flex: 0 0 auto;
-        transition: background 0.15s ease;
     `;
 
     const lockNotice = document.createElement("div");
@@ -1558,88 +1548,8 @@ function ensureComposerUi(node) {
     `;
     lockNotice.textContent = "Sync follows connected manager_data for card state only. Prompt selects incoming prompt or saved manager_data prompt, and LoRA adds the saved extra manager_data LoRAs.";
 
-    const createInlineSwitch = ({ title, leftLabel, rightLabel, getValue, onToggle, isRightActive, isDisabled = null }) => {
-        const group = document.createElement("div");
-        group.style.cssText = `
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 8px;
-            min-width: 0;
-            flex: 1 1 0;
-        `;
-        group.title = title;
-
-        const left = document.createElement("span");
-        left.textContent = leftLabel;
-        left.style.cssText = "font-size: 14px; color: #b9c2ce; white-space: nowrap; user-select: none;";
-
-        const button = document.createElement("button");
-        button.type = "button";
-        button.style.cssText = `
-            position: relative;
-            width: 34px;
-            height: 18px;
-            border: 1px solid rgba(116, 131, 154, 0.7);
-            border-radius: 999px;
-            background: transparent;
-            cursor: pointer;
-            padding: 0;
-            flex: 0 0 auto;
-        `;
-
-        const knob = document.createElement("span");
-        knob.style.cssText = `
-            position: absolute;
-            top: 1px;
-            left: 1px;
-            width: 14px;
-            height: 14px;
-            border-radius: 50%;
-            background: #f3f4f6;
-            transition: transform 0.16s ease, background 0.16s ease;
-            pointer-events: none;
-        `;
-        button.appendChild(knob);
-
-        const right = document.createElement("span");
-        right.textContent = rightLabel;
-        right.style.cssText = "font-size: 14px; color: #b9c2ce; white-space: nowrap; user-select: none;";
-
-        const sync = () => {
-            const current = getValue();
-            const active = typeof isRightActive === "function" ? !!isRightActive(current) : false;
-            const disabled = typeof isDisabled === "function" ? !!isDisabled() : false;
-            button.dataset.active = active ? "1" : "0";
-            button.style.background = active ? "#2f6f92" : "transparent";
-            knob.style.transform = active ? "translateX(16px)" : "translateX(0)";
-            left.style.color = active ? "#8d97a5" : "#f3f4f6";
-            right.style.color = active ? "#f3f4f6" : "#8d97a5";
-            button.disabled = disabled;
-            button.style.opacity = disabled ? "0.45" : "1";
-            button.style.cursor = disabled ? "default" : "pointer";
-            group.style.opacity = disabled ? "0.72" : "1";
-        };
-
-        button.onclick = (evt) => {
-            evt.preventDefault();
-            evt.stopPropagation();
-            if (typeof isDisabled === "function" && isDisabled()) {
-                sync();
-                return;
-            }
-            onToggle(getValue());
-            sync();
-            node._composerUiRender?.();
-        };
-
-        group.appendChild(left);
-        group.appendChild(button);
-        group.appendChild(right);
-        return { group, sync };
-    };
-
-    const createLabeledToggle = ({ title, label, getValue, onToggle, isActive, isDisabled = null, activeBackground = "#2f6f92", activeLabelColor = "#f3f4f6", inactiveLabelColor = "#8fb0c6", defaultLabelColor = "#d7edf8" }) => {
+    // A row-2 switch: the pill turns red while it overrides a connected input.
+    const createLabeledToggle = ({ title, label, getValue, onToggle, isActive, activeBackground = "#8a2f3b", activeLabelColor = "#f3f4f6", inactiveLabelColor = "#8fb0c6", defaultLabelColor = "#d7edf8" }) => {
         const group = document.createElement("div");
         group.style.cssText = `
             display: flex;
@@ -1655,9 +1565,9 @@ function ensureComposerUi(node) {
         text.textContent = label;
         text.style.cssText = `font-size: 14px; color: ${defaultLabelColor}; white-space: nowrap; user-select: none;`;
 
-        const button = document.createElement("button");
-        button.type = "button";
-        button.style.cssText = `
+        const pill = document.createElement("button");
+        pill.type = "button";
+        pill.style.cssText = `
             position: relative;
             width: 34px;
             height: 18px;
@@ -1681,109 +1591,63 @@ function ensureComposerUi(node) {
             transition: transform 0.16s ease, background 0.16s ease;
             pointer-events: none;
         `;
-        button.appendChild(knob);
+        pill.appendChild(knob);
 
         const sync = () => {
             const current = getValue();
             const active = typeof isActive === "function" ? !!isActive(current) : false;
-            const disabled = typeof isDisabled === "function" ? !!isDisabled() : false;
-            button.dataset.active = active ? "1" : "0";
-            button.style.background = active ? activeBackground : "transparent";
+            pill.dataset.active = active ? "1" : "0";
+            pill.style.background = active ? activeBackground : "transparent";
             knob.style.transform = active ? "translateX(16px)" : "translateX(0)";
             text.style.color = active ? activeLabelColor : inactiveLabelColor;
-            button.disabled = disabled;
-            button.style.opacity = disabled ? "0.45" : "1";
-            button.style.cursor = disabled ? "default" : "pointer";
-            group.style.opacity = disabled ? "0.72" : "1";
         };
 
-        button.onclick = (evt) => {
+        pill.onclick = (evt) => {
             evt.preventDefault();
             evt.stopPropagation();
-            if (typeof isDisabled === "function" && isDisabled()) {
-                sync();
-                return;
-            }
             onToggle(getValue());
             sync();
             node._composerUiRender?.();
         };
 
         group.appendChild(text);
-        group.appendChild(button);
+        group.appendChild(pill);
         return { group, sync };
     };
 
-    const createModeBadge = ({ title, label, active = true }) => {
-        const group = document.createElement("div");
-        group.style.cssText = `
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 8px;
-            min-width: 0;
-            flex: 1 1 0;
-        `;
-        group.title = title;
-
-        const text = document.createElement("span");
-        text.textContent = label;
-        text.style.cssText = `font-size: 14px; color: ${active ? "#f3f4f6" : "#8fb0c6"}; white-space: nowrap; user-select: none;`;
-
-        const button = document.createElement("button");
-        button.type = "button";
-        button.disabled = true;
-        button.style.cssText = `
-            position: relative;
-            width: 34px;
-            height: 18px;
-            border: 1px solid rgba(116, 131, 154, 0.7);
-            border-radius: 999px;
-            background: ${active ? "#2f6f92" : "transparent"};
-            cursor: default;
-            padding: 0;
-            flex: 0 0 auto;
-            opacity: 1;
-        `;
-
-        const knob = document.createElement("span");
-        knob.style.cssText = `
-            position: absolute;
-            top: 1px;
-            left: 1px;
-            width: 14px;
-            height: 14px;
-            border-radius: 50%;
-            background: #f3f4f6;
-            transform: ${active ? "translateX(16px)" : "translateX(0)"};
-            pointer-events: none;
-        `;
-        button.appendChild(knob);
-        group.appendChild(text);
-        group.appendChild(button);
-        return { group, sync: () => {} };
+    // The three mode pairs as segment controls: both words show and the lit one
+    // is the current value, so a click on either word sets it (Save Image+'s
+    // Save / Review row).
+    const modeChoice = ({ title, pairs, read, write }) => {
+        const seg = segmented(pairs.map(([value, label]) => ({ value, label, title })), {
+            onPick: (value) => {
+                write(value);
+                seg.set(value);
+                node._composerUiRender?.();
+            },
+        });
+        seg.root.style.flex = "1 1 0";
+        seg.root.style.minWidth = "0";
+        return { group: seg.root, sync: () => seg.set(read()) };
     };
 
-    const formatSwitch = createLabeledToggle({
-        title: "Switch Prompt output between text and JSON",
-        label: "JSON",
-        getValue: () => readOutputFormat(node),
-        onToggle: (current) => writeOutputFormat(node, current === "json" ? "text" : "json"),
-        isActive: (current) => current === "json",
+    const formatSwitch = modeChoice({
+        title: "Output the composed prompt as plain text, or as a JSON object",
+        pairs: [["text", "Text"], ["json", "JSON"]],
+        read: () => readOutputFormat(node),
+        write: (value) => writeOutputFormat(node, value),
     });
-    const positionSwitch = createLabeledToggle({
-        title: "Switch whether composed parts go before or after the selected prompt source",
-        label: "After",
-        getValue: () => readComposePosition(node),
-        onToggle: (current) => writeComposePosition(node, current === "after" ? "before" : "after"),
-        isActive: (current) => current === "after",
+    const positionSwitch = modeChoice({
+        title: "Put the composed parts before or after the selected prompt source",
+        pairs: [["before", "Before"], ["after", "After"]],
+        read: () => readComposePosition(node),
+        write: (value) => writeComposePosition(node, value),
     });
-    const generationModeSwitch = createLabeledToggle({
-        title: "Switch whether Prompt Composer uses Image or Video LoRAs",
-        label: "Video",
-        getValue: () => readGenerationMode(node),
-        onToggle: (current) => writeGenerationMode(node, current === "video" ? "image" : "video"),
-        isActive: (current) => current === "video",
+    const generationModeSwitch = modeChoice({
+        title: "Use the Image LoRAs, or the Video LoRAs",
+        pairs: [["image", "Image"], ["video", "Video"]],
+        read: () => readGenerationMode(node),
+        write: (value) => writeGenerationMode(node, value),
     });
     const recipeSyncSwitch = createLabeledToggle({
         title: "When enabled, execute clears local card edits and reloads the Prompt Composer state from connected manager_data",
@@ -1797,7 +1661,6 @@ function ensureComposerUi(node) {
             }
         },
         isActive: (current) => current === "sync",
-        activeBackground: "#8a2f3b",
     });
     const inputPromptSwitch = createLabeledToggle({
         title: "When enabled, use the prompt from manager_data instead of the live incoming prompt",
@@ -1808,7 +1671,6 @@ function ensureComposerUi(node) {
             writeInputPromptMode(node, nextValue);
         },
         isActive: (current) => current === "use_prompt",
-        activeBackground: "#8a2f3b",
         defaultLabelColor: "#dbeafe",
         inactiveLabelColor: "#dbeafe",
     });
@@ -1821,80 +1683,70 @@ function ensureComposerUi(node) {
             writeInputLoraMode(node, nextValue);
         },
         isActive: (current) => current === "use_lora",
-        activeBackground: "#8a2f3b",
         defaultLabelColor: "#dbeafe",
         inactiveLabelColor: "#dbeafe",
     });
 
-    switchRow.appendChild(formatSwitch.group);
-    switchRow.appendChild(positionSwitch.group);
-    switchRow.appendChild(generationModeSwitch.group);
-    secondarySwitchRow.appendChild(recipeSyncSwitch.group);
-    secondarySwitchRow.appendChild(inputPromptSwitch.group);
-    secondarySwitchRow.appendChild(inputLoraSwitch.group);
-    root.appendChild(switchRow);
+    switchRow.append(formatSwitch.group, positionSwitch.group, generationModeSwitch.group);
+    const inputCaption = document.createElement("span");
+    inputCaption.className = "fbui-label";
+    inputCaption.textContent = "Inputs";
+    inputCaption.title = "How the connected manager_data, prompt and lora_stack inputs are used";
+    inputCaption.style.flex = "none";
+    secondarySwitchRow.append(inputCaption, recipeSyncSwitch.group, inputPromptSwitch.group, inputLoraSwitch.group);
+    // Input handling first: it decides what the connections do, then the modes
+    // say what the node makes of the result.
     root.appendChild(secondarySwitchRow);
+    root.appendChild(switchRow);
 
+    // The JSON actions as Prompt Manager's bottom bar: one line of the kit's
+    // grey bar buttons, under the canvas.
     const actionRow = document.createElement("div");
     actionRow.style.cssText = `
         display: flex;
         align-items: center;
         gap: 6px;
-        margin: 0 0 6px 0;
-        padding: 0 2px;
+        margin: 6px 0 4px 0;
         flex: 0 0 auto;
     `;
 
-    const createToolbarActionButton = ({ label, title, onClick }) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = label;
-        button.title = title;
-        button.style.cssText = `
-            flex: 1 1 0;
-            min-width: 70px;
-            min-height: 26px;
-            padding: 5px 8px;
-            border-radius: 6px;
-            border: 1px solid #444;
-            background: #222;
-            color: #fff;
-            font-size: 13px;
-            font-weight: 600;
-            letter-spacing: 0.02em;
-            cursor: pointer;
-            box-sizing: border-box;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        `;
-        button.onclick = async (evt) => {
+    // The kit's bar button, the same one Prompt Manager's Save / New / More use.
+    const barAction = ({ label, title, onClick }) => button(label, {
+        soft: true,
+        grow: true,
+        title,
+        onClick: (evt) => {
             evt.preventDefault();
             evt.stopPropagation();
-            await onClick();
-        };
-        return button;
-    };
+            onClick();
+        },
+    });
 
-    actionRow.appendChild(createToolbarActionButton({
+    actionRow.appendChild(barAction({
         label: "Save JSONs",
         title: "Export selected Prompt Composer prompt-group JSONs as a ZIP file",
         onClick: () => exportComposerJsonLibrary(node),
     }));
-    actionRow.appendChild(createToolbarActionButton({
+    actionRow.appendChild(barAction({
         label: "Import JSONs",
         title: "Import prompt-group JSONs from a ZIP or JSON file into the current library",
         onClick: () => mergeComposerJsonLibrary(node),
     }));
-    actionRow.appendChild(createToolbarActionButton({
+    actionRow.appendChild(barAction({
         label: "Replace JSONs",
         title: "Replace the current Prompt Composer library with prompt-group JSONs from a ZIP or JSON file",
         onClick: () => openComposerJsonLibrary(node),
     }));
-    root.appendChild(actionRow);
+
+    // The canvas as a framed well, the same trim a media frame takes on every
+    // other node: card interior, plateEdge hairline, card corners.
+    const canvasWell = document.createElement("div");
+    canvasWell.style.cssText = `
+        position: relative;
+        display: flex;
+        flex: 1;
+        min-height: 0;
+    `;
 
     const scroller = document.createElement("div");
     scroller.style.cssText = `
@@ -1902,8 +1754,9 @@ function ensureComposerUi(node) {
         min-height: 0;
         overflow-y: auto;
         overflow-x: hidden;
-        background: ${UI.inputBg || "#1a1d22"};
-        border: 2px solid ${UI.accentBorder || "hsl(208 73% 57% / 0.65)"};
+        background: ${T.card};
+        border: 1px solid ${T.plateEdge};
+        border-radius: ${RADIUS_CARD}px;
         padding: ${SCROLLER_PADDING_TOP}px 8px ${SCROLLER_PADDING_BOTTOM}px 8px;
         box-sizing: border-box;
         scrollbar-width: thin;
@@ -1919,7 +1772,9 @@ function ensureComposerUi(node) {
     `;
 
     scroller.appendChild(grid);
-    root.appendChild(scroller);
+    canvasWell.appendChild(scroller);
+    root.appendChild(canvasWell);
+    root.appendChild(actionRow);
 
     const DRAG_SCROLL_EDGE_THRESHOLD = 96;
     const DRAG_SCROLL_MAX_STEP = 42;
@@ -1981,7 +1836,8 @@ function ensureComposerUi(node) {
     });
 
     zoomRow.appendChild(zoomSlider);
-    root.appendChild(zoomRow);
+    // Inside the well's bottom-right corner, so the JSONs bar below it is clear.
+    canvasWell.appendChild(zoomRow);
 
     const removeContextMenu = () => {
         if (node._composerContextMenu && node._composerContextMenu.parentNode) {

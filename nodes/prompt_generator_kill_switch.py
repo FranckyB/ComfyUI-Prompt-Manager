@@ -1,4 +1,4 @@
-from .prompt_generator import PromptGenerator, _preferences_cache, ollama_unload_model
+from .prompt_generator import PromptGenerator
 
 
 class PromptGeneratorKillSwitch:
@@ -16,7 +16,7 @@ class PromptGeneratorKillSwitch:
     RETURN_NAMES = ("value",)
     FUNCTION = "pass_and_kill"
     CATEGORY = "Prompt Manager"
-    DESCRIPTION = "Pass-through any value, stop Prompt Generator's llama.cpp server, and unload all Ollama models from memory."
+    DESCRIPTION = "Pass-through any value and stop Prompt Generator's llama.cpp server."
 
     @classmethod
     def VALIDATE_INPUTS(cls, **kwargs):
@@ -24,7 +24,4 @@ class PromptGeneratorKillSwitch:
 
     def pass_and_kill(self, value):
         PromptGenerator.stop_server()
-        ok, msg = ollama_unload_model(_preferences_cache)
-        if msg:
-            print(f"Prompt Generator Kill Switch: {msg}")
         return (value,)

@@ -52,11 +52,35 @@ async function refreshPreferredModelOptions(definition) {
     }
 }
 
-const nativeModelSettingOptions = [AUTO_SELECT_MODEL_OPTION];
+const NONE_NATIVE_MODEL = "(None)";
+const nativeModelSettingOptions = [NONE_NATIVE_MODEL];
 
-// The native engine's text encoders, shown by file name alone in the
-// setting. The Prompt Generator's list follows the same folder: its
-// definition for new nodes, and the nodes already on the canvas.
+function normalizeNativeModelSettingValue(value) {
+    if (value && typeof value === "object") value = value.value ?? value.text ?? "";
+    if (value == null || value === "" || value === NONE_NATIVE_MODEL || value === AUTO_SELECT_MODEL_OPTION) return "";
+    return String(value);
+}
+
+// Set from the setting's onChange, which runs before the node list is rebuilt.
+// getSettingValue can still be the old value for that same turn.
+let knownNativePreference = null;
+
+function currentNativePreference() {
+    if (knownNativePreference !== null) return knownNativePreference;
+    return normalizeNativeModelSettingValue(app?.ui?.settings?.getSettingValue?.("PromptManager.PreferredNativeModel"));
+}
+
+const SELECT_DEFAULT = "(use default)";
+const SELECT_MODEL = "(select model)";
+const ENCODER_PLACEHOLDERS = new Set([SELECT_DEFAULT, SELECT_MODEL, "(Use Default)", "(Use Defaults)", "(Select Model)", "Select Default"]);
+
+function nativeEncoderPlaceholder() {
+    return currentNativePreference() ? SELECT_DEFAULT : SELECT_MODEL;
+}
+
+// Every text encoder, shown with its folder when it has one. The Prompt
+// Generator's list is the same set: its definition for new nodes, and the
+// nodes already on the canvas.
 async function refreshNativeModelOptions(definition) {
     let models = [];
     try {
@@ -66,21 +90,42 @@ async function refreshNativeModelOptions(definition) {
     } catch (error) {
         console.error("[PromptManager] Error loading native model options:", error);
     }
-    const choices = models.map(value => ({ text: value.split(/[\\/]/).pop().replace(/\.safetensors$/i, ""), value }));
-    nativeModelSettingOptions.splice(0, nativeModelSettingOptions.length, AUTO_SELECT_MODEL_OPTION, ...choices);
+    const choices = models.map((value) => {
+        const bits = String(value).split(/[\\/]/);
+        const file = bits.pop().replace(/\.safetensors$/i, "");
+        const folder = bits.join(" / ");
+        return { text: folder ? `${folder} / ${file}` : file, value };
+    });
+    nativeModelSettingOptions.splice(0, nativeModelSettingOptions.length, NONE_NATIVE_MODEL, ...choices);
     definition.options = nativeModelSettingOptions;
     const registeredDefinition = app?.ui?.settings?.settingsLookup?.[definition.id];
     if (registeredDefinition) registeredDefinition.options = nativeModelSettingOptions;
 
-    const values = ["(use default)", ...models];
+    const placeholder = nativeEncoderPlaceholder();
+    const values = [placeholder, ...models];
     const spec = globalThis.LiteGraph?.registered_node_types?.PromptGenerator?.nodeData?.input?.optional?.text_encoder;
-    if (Array.isArray(spec)) spec[0] = values;
-    for (const node of app.graph?._nodes ?? []) {
-        const widget = node.type === "PromptGenerator" ? node.widgets?.find(w => w.name === "text_encoder") : null;
-        if (!widget?.options) continue;
-        widget.options.values = values;
-        node._pg?.card.refresh();
+    if (Array.isArray(spec)) {
+        spec[0] = values;
+        if (spec[1]) spec[1].default = placeholder;
     }
+    const seen = new Set();
+    const walk = (graph) => {
+        if (!graph || seen.has(graph)) return;
+        seen.add(graph);
+        for (const node of graph.nodes ?? []) {
+            const kind = node?.comfyClass || node?.constructor?.comfyClass || node?.type;
+            if (kind === "PromptGenerator") {
+                const widget = node.widgets?.find(w => w.name === "text_encoder");
+                if (widget?.options && typeof widget.options.values !== "function") {
+                    widget.options.values = values;
+                    if (widget.value == null || widget.value === "" || ENCODER_PLACEHOLDERS.has(widget.value)) widget.value = placeholder;
+                    node._pg?.card?.refresh?.();
+                }
+            }
+            if (node?.subgraph) walk(node.subgraph);
+        }
+    };
+    walk(app.graph);
 }
 
 function isTruthyInputFlag(value) {
@@ -148,15 +193,17 @@ const preferredNativeModelSetting = {
     id: "PromptManager.PreferredNativeModel",
     category: ["Prompt Manager", "1. Model Preferences", "Preferred Native Model"],
     name: "Preferred Native Model",
-    tooltip: "The text encoder the Prompt Generator's native engine uses when its model is '(use default)'. Auto-select takes the first one in the native model folder.",
+    tooltip: "The text encoder a Prompt Generator uses when its Native model is (use default). (None) means no preference is set, and the node asks you to pick one. Not every text encoder can write a prompt, so nothing is chosen for you.",
     type: "combo",
     options: nativeModelSettingOptions,
-    defaultValue: AUTO_SELECT_MODEL_OPTION,
+    defaultValue: NONE_NATIVE_MODEL,
     onChange(value) {
+        knownNativePreference = normalizeNativeModelSettingValue(value);
+        refreshNativeModelOptions(preferredNativeModelSetting);
         fetch("/prompt-manager/save-preference", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ key: "preferred_native_model", value: normalizePreferredModelSettingValue(value) })
+            body: JSON.stringify({ key: "preferred_native_model", value: knownNativePreference })
         }).catch(error => {
             console.error("[PromptManager] Error saving preferred native model preference:", error);
         });
@@ -182,23 +229,6 @@ app.registerExtension({
                     body: JSON.stringify({ key: "hide_downloadable_models", value: value })
                 }).then(() => refreshPreferredModelOptions(preferredModelSetting)).catch(error => {
                     console.error("[PromptManager] Error saving hide-downloadable-models preference:", error);
-                });
-            }
-        },
-        {
-            id: "PromptManager.NativeModelFolder",
-            category: ["Prompt Manager", "1. Model Preferences", "Native Model Folder"],
-            name: "Native model folder",
-            tooltip: "Folder in models/text_encoders whose .safetensors the Prompt Generator's native engine lists (any letter case). Default: LLM",
-            type: "text",
-            defaultValue: "LLM",
-            onChange(value) {
-                fetch("/prompt-manager/save-preference", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ key: "native_model_folder", value: value })
-                }).then(() => refreshNativeModelOptions(preferredNativeModelSetting)).catch(error => {
-                    console.error("[PromptManager] Error saving native model folder preference:", error);
                 });
             }
         },
@@ -304,22 +334,6 @@ app.registerExtension({
             defaultValue: false
         },
         {
-            id: "PromptManager.ThumbnailCheckpoint",
-            category: ["Prompt Manager", "4. Advanced Preferences", "Thumbnail Generation Checkpoint"],
-            name: "Checkpoint for thumbnail generation",
-            tooltip: "The checkpoint model used when generating thumbnails via right-click menu. Can also be changed from the prompt context menu.",
-            type: "text",
-            defaultValue: ""
-        },
-        {
-            id: "PromptManager.ThumbnailRenderSteps",
-            category: ["Prompt Manager", "4. Advanced Preferences", "Thumbnail Generation Steps"],
-            name: "Thumbnail generation steps (per family overrides)",
-            tooltip: "JSON map of model family -> step count used for thumbnail generation, e.g. {\"sdxl\": 12}. Set from the gear icon in the prompt browser (Steps row). Leave empty to use the hardcoded per-family defaults, or use the Reset button in the picker to revert a family.",
-            type: "text",
-            defaultValue: ""
-        },
-        {
             id: "PromptManager.ThumbnailComposerSeed",
             category: ["Prompt Manager", "4. Advanced Preferences", "Composer Thumbnail Seed"],
             name: "Static seed for Prompt Composer thumbnail generation",
@@ -335,58 +349,6 @@ app.registerExtension({
                     console.error("[PromptManager] Error saving composer thumbnail seed preference:", error);
                 });
             }
-        },
-        {
-            id: "PromptManager.LLMBackend",
-            category: ["Prompt Manager", "5. Ollama Settings", "LLM Backend"],
-            name: "LLM Backend",
-            tooltip: "Choose the LLM backend: llama.cpp (local server, default) or Ollama",
-            type: "combo",
-            options: ["llama.cpp", "ollama"],
-            defaultValue: "llama.cpp",
-            onChange(value) {
-                fetch("/prompt-manager/save-preference", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ key: "llm_backend", value: value })
-                }).then(() => refreshPreferredModelOptions(preferredModelSetting)).catch(error => {
-                    console.error("[PromptManager] Error saving LLM backend preference:", error);
-                });
-            }
-        },
-        {
-            id: "PromptManager.OllamaUrl",
-            category: ["Prompt Manager", "5. Ollama Settings", "Ollama URL"],
-            name: "Ollama URL",
-            tooltip: "URL of the Ollama server (default: http://127.0.0.1:11434)",
-            type: "text",
-            defaultValue: "http://127.0.0.1:11434",
-            onChange(value) {
-                fetch("/prompt-manager/save-preference", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ key: "ollama_url", value: value })
-                }).catch(error => {
-                    console.error("[PromptManager] Error saving Ollama URL preference:", error);
-                });
-            }
-        },
-        {
-            id: "PromptManager.OllamaKeepAlive",
-            category: ["Prompt Manager", "5. Ollama Settings", "Keep Alive Duration"],
-            name: "Keep Alive Duration",
-            tooltip: "How long Ollama keeps the model loaded in memory after a request. Examples: '5m' (5 minutes), '30m', '1h', '0' (unload immediately), '-1' (keep forever). Default: 5m",
-            type: "text",
-            defaultValue: "5m",
-            onChange(value) {
-                fetch("/prompt-manager/save-preference", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ key: "ollama_keep_alive", value: value })
-                }).catch(error => {
-                    console.error("[PromptManager] Error saving Ollama keep alive preference:", error);
-                });
-            }
         }
     ],
     async setup() {
@@ -399,11 +361,8 @@ app.registerExtension({
             const modelPath = app.ui.settings.getSettingValue("PromptManager.ModelPath");
             const port = app.ui.settings.getSettingValue("PromptManager.Port");
             const CloseLlama = app.ui.settings.getSettingValue("PromptManager.CloseLlama");
-            const llmBackend = app.ui.settings.getSettingValue("PromptManager.LLMBackend");
-            const ollamaUrl = app.ui.settings.getSettingValue("PromptManager.OllamaUrl");
-            const ollamaKeepAlive = app.ui.settings.getSettingValue("PromptManager.OllamaKeepAlive");
-            
-            console.log("[PromptManager] Syncing preferences:", { preferredModel, hideDownloadableModels, llamaPath, modelPath, port, CloseLlama, llmBackend, ollamaUrl, ollamaKeepAlive });
+
+            console.log("[PromptManager] Syncing preferences:", { preferredModel, hideDownloadableModels, llamaPath, modelPath, port, CloseLlama });
             await fetch("/prompt-manager/save-preference", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -434,31 +393,15 @@ app.registerExtension({
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ key: "close_llama_on_exit", value: CloseLlama })
             });
+            const nativePreference = app.ui.settings.getSettingValue("PromptManager.PreferredNativeModel");
+            knownNativePreference = normalizeNativeModelSettingValue(nativePreference);
+            if (!knownNativePreference && nativePreference !== NONE_NATIVE_MODEL) {
+                app.ui.settings.setSettingValue("PromptManager.PreferredNativeModel", NONE_NATIVE_MODEL);
+            }
             await fetch("/prompt-manager/save-preference", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ key: "llm_backend", value: llmBackend })
-            });
-            await fetch("/prompt-manager/save-preference", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ key: "ollama_url", value: ollamaUrl })
-            });
-            await fetch("/prompt-manager/save-preference", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ key: "ollama_keep_alive", value: ollamaKeepAlive })
-            });
-            const nativeFolder = app.ui.settings.getSettingValue("PromptManager.NativeModelFolder") || "LLM";
-            await fetch("/prompt-manager/save-preference", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ key: "native_model_folder", value: nativeFolder })
-            });
-            await fetch("/prompt-manager/save-preference", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ key: "preferred_native_model", value: normalizePreferredModelSettingValue(app.ui.settings.getSettingValue("PromptManager.PreferredNativeModel")) })
+                body: JSON.stringify({ key: "preferred_native_model", value: normalizeNativeModelSettingValue(app.ui.settings.getSettingValue("PromptManager.PreferredNativeModel")) })
             });
             await refreshNativeModelOptions(preferredNativeModelSetting);
             await refreshPreferredModelOptions(preferredModelSetting);

@@ -1,7 +1,7 @@
 # ComfyUI Prompt Manager
 ## A comprehensive prompt and recipe toolkit for [ComfyUI](https://github.com/comfyanonymous/ComfyUI)
 
-ComfyUI Prompt Manager is a prompt toolkit for ComfyUI. It helps you manage, save, and reuse prompts along with their LoRAs and trigger words. It can generate prompts using a local LLM through llama.cpp or Ollama, or generate them directly with ComfyUI’s own CLIP/text encoders. It also extracts metadata from images, videos, and JSON files, so you can turn them into reusable prompts — and the **Prompts** sidebar and save/load tools keep everything organized.
+ComfyUI Prompt Manager is a prompt toolkit for ComfyUI. It helps you manage, save, and reuse prompts along with their LoRAs and trigger words. It generates prompts with ComfyUI’s own text encoders (recommended, because Comfy manages the memory), and can also run a local llama.cpp model if you prefer that. It also extracts metadata from images, videos, and JSON files, so you can turn them into reusable prompts — and the **Prompts** sidebar and save/load tools keep everything organized.
 
 [See Installation Guide](#installation)
 
@@ -15,7 +15,7 @@ ComfyUI Prompt Manager is a prompt toolkit for ComfyUI. It helps you manage, sav
   - For saving and loading Prompts.
   - These saved prompts can include LoRA stacks, trigger words, as well as thumbnails.
 - **Prompt Generator**:
-  - To run a local LLM (llama.cpp or Ollama), or directly use ComfyUI's CLIP/text encoders.
+  - Generates prompts with ComfyUI's own text encoders. Llama.cpp server is supported if you prefer a GGUF model.
   - Also supports image analysis when using Vision Capable models.
 - **Prompt Composer**:
   - For building prompts from reusable prompt fragments such as attire, expression, action, style, ambience, and more.
@@ -62,7 +62,7 @@ ComfyUI Prompt Manager is a prompt toolkit for ComfyUI. It helps you manage, sav
 
 - Prompt Manager: Supports Prompts, LoRA stacks, trigger words and thumbnail for workflows.
 - Prompt Manager (Basic): Simple no-frills basic version (The OG).
-- Prompt Generator: prompt creation and enhancement using llama.cpp, Ollama, or a connected ComfyUI CLIP/text encoder.
+- Prompt Generator: prompt creation and enhancement with ComfyUI's text encoders, or llama.cpp if you prefer it.
 - Prompt Extractor: Reads metadata from images/videos/JSON and outputs prompt + LoRA + recipe context.
 - Prompt Composer: Build prompts from reusable fragments, with random prompt groups, subject-aware composition, LoRA/RefMod support, and image/video generation modes.
 - Prompt Layout Builder: Draw boxes over a scene prompt (or load them from an LLM) and output a layout prompt for MOSS-Image, Ideogram 4 or Krea 2.
@@ -87,7 +87,7 @@ Workflow examples are provided to help understand the basics.
 - Addon settings are available in ComfyUI Preferences (Settings) under Prompt Manager.
 - This is where you set model/backend defaults, NSFW visibility defaults, view preferences, and more.
 - If you want the Prompt Generator dropdowns to show only your local models, enable `Hide downloadable built-in models` in these settings.
-- Prompt Generator backend choices (llama.cpp, Ollama) and related options are configured there.
+- Prompt Generator defaults are configured there: the preferred native text encoder, and llama.cpp paths if you use the Llama engine.
 - The Prompt Generator's system prompts are fully user-customizable. They're stored in `user/default/prompt_generator_data.json` and can be created and edited with the **Prompt Library Hub** (sidebar) — your custom prompts then show up directly in the Prompt Generator node.
 - **Edit / Generate Prompt MiniMax Outpaint** writes a MiniMax H3 Image outpaint prompt: connect the outpaint canvas (the picture on its gray-padded canvas, e.g. Load Image+'s `canvas` with Pad on) and optionally say what you want in the new area. Existing installs get it with the Prompt Library Hub's re-import of the default prompts.
 
@@ -172,7 +172,8 @@ See [docs/feature-reference.md](docs/feature-reference.md#prompt-layout-builder)
    cd ComfyUI-Prompt-Manager
    pip install -r requirements.txt
    ```
-4. Install [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/master):
+4. The Prompt Generator's **Native** engine needs no extra install. It lists every `.safetensors` text encoder in `models/text_encoders`, grouped by folder, and ComfyUI runs it with its own memory management. Native is the default and the one to use unless you specifically want llama.cpp.
+5. Optional: install [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/master) if you prefer the **Llama** engine:
    - Windows:
      ```bash
      winget install llama.cpp
@@ -184,9 +185,9 @@ See [docs/feature-reference.md](docs/feature-reference.md#prompt-layout-builder)
      brew install llama.cpp
      ```
      Homebrew builds ggml with **Vulkan** and OpenBLAS on Linux (and Metal on Apple Silicon), so GPU offload works there as well. Otherwise build llama.cpp yourself with `-DGGML_CUDA=ON` (or `-DGGML_VULKAN=ON`) and set **Custom Llama Path** to the build folder.
-5. Place custom `.gguf` models in models/gguf.
+6. For the Llama engine, place custom `.gguf` models in models/gguf.
    - Or use preferences to set a custom path.
-6. Restart ComfyUI.
+7. Restart ComfyUI.
 
 **Checking that your llama.cpp can use the GPU** — run this in a terminal, using the same path the Prompt Generator resolves (it is printed as `llama-server:` in the console):
 
@@ -196,7 +197,7 @@ llama-server --list-devices
 
 If it prints `Available devices:` followed by `CUDA0: ...` or `Vulkan0: ...`, GPU offload works. If it prints `(none)`, that build (or its driver) cannot use your GPU — Prompt Generator will then run the model on CPU and say so at startup.
 
-**Using the native engine**: No additional setup is needed. Put a `.safetensors` LLM text encoder (Qwen, Gemma, …) in `models/text_encoders/LLM`, set the Prompt Generator's engine to **Native** and pick it from the model list. ComfyUI then runs it itself, without llama.cpp/Ollama. The folder is the *Native model folder* setting.
+**Using the native engine**: This is the default. Any `.safetensors` text encoder ComfyUI already has in `models/text_encoders` shows up in the model list, under its folder. Not every one of those files can write a prompt, so the node does not pick one for you. Set **Preferred Native Model** in settings and the node's first choice is `(use default)`. Leave that preference on `(None)` and a new node starts on `(select model)`; running it then asks you to pick an encoder or set one in settings. ComfyUI loads and unloads the encoder the same way it does a CLIP, which is why Native is recommended over llama.cpp for memory use.
 
 
 **Data Location**
@@ -204,4 +205,5 @@ All data generated by the nodes is saved under user/default folder. The data is 
 
 ## Requirements
 - huggingface_hub
-- llama-server, Ollama or Comfy's text encoders (Much Slower)
+- ComfyUI text encoders for the Native engine (recommended)
+- llama-server, only if you use the Llama engine

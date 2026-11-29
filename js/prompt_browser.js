@@ -148,7 +148,7 @@ function _buildTitleCardThumbnailPrompt(promptName) {
     return [
         `A clean minimalist typographic title card. The only text on the card is "${title}",`,
         "spelled exactly, written in large bold modern sans-serif lettering, perfectly centered and crisp.",
-        "Flat dark charcoal background with a soft subtle color gradient and a thin glowing accent border with rounded corners,",
+        'Text in white, on a single line, flat black background.',
         "sleek app-icon poster design, high contrast, sharp edges, balanced negative space, vector graphic style.",
         "No other words, no letters besides the title, no people, no photos, no logos, no watermark.",
     ].join(" ");

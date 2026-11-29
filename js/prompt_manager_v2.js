@@ -18,7 +18,7 @@ import { api } from "../../scripts/api.js";
 import { mountCard } from "./fbui/card.js";
 import { notifyChange, toast } from "./fbui/comfy.js";
 import { button, helpBadge, ICONS, segmented, toggleSwitch } from "./fbui/controls.js";
-import { chainCallback, el } from "./fbui/dom.js";
+import { chainCallback, el, keepKeyInField } from "./fbui/dom.js";
 import { confirm, openMenu } from "./fbui/modal.js";
 import { FONT, ROW_HEIGHT } from "./fbui/theme.js";
 import { comboValues, findWidget, hideInputsInDef, hideWidget } from "./fbui/widgets.js";
@@ -515,12 +515,14 @@ function buttonBar(node) {
 
 function textPanel(node) {
     const area = el("textarea", "fbui-text pm-v2-text");
-    area.spellcheck = false;
+    // Spelling and grammar underlines. Other fields turn spellcheck off.
+    area.spellcheck = true;
     area.addEventListener("input", () => { findWidget(node, "text").value = area.value; });
     area.addEventListener("change", notifyChange);
     // Typing and selecting here must not drag the node or reach the canvas.
+    // Ctrl/Cmd+Up/Down is left for ComfyUI, which weights the selected words.
     area.addEventListener("pointerdown", (event) => event.stopPropagation());
-    area.addEventListener("keydown", (event) => event.stopPropagation());
+    area.addEventListener("keydown", keepKeyInField);
     return {
         element: area,
         sync() {
