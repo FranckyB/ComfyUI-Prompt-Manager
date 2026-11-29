@@ -2518,6 +2518,13 @@ class PromptGenerator:
         # thoughts output, and the answer after </think> is the prompt.
         answer, thoughts = self._split_native_thinking(generated_text)
 
+        # Thinking opens a block the model must close. No </think> means
+        # max_length cut the reply off inside that block.
+        if enable_thinking and "</think>" not in (generated_text or ""):
+            answer = f"Thinking was cut off before the answer. Increase Max length on Generator Options (now {max_length}) and run again."
+            print_pg("Warning:", answer, RED)
+            return (answer, "")
+
         if not answer and not thoughts:
             print_pg("Warning:", "Empty response from CLIP/text encoder", RED)
             answer = prompt
