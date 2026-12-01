@@ -385,9 +385,15 @@ def _legacy_subject_kind_for_name(name, subject_type="subject"):
 
 
 def _normalize_subject_type(value, fallback="subject"):
-    normalized = str(value or "").strip().lower()
-    if normalized in {"new_subject", "subject", "non_subject"}:
-        return normalized
+    # Keep the stored keys. Accept the old labels and the current ones
+    # (Subjects, Details, Modifiers) so existing groups still load.
+    normalized = " ".join(str(value or "").strip().lower().replace("-", " ").replace("_", " ").split())
+    if normalized in {"new subject", "subjects"}:
+        return "new_subject"
+    if normalized in {"non subject", "non subjects", "modifier", "modifiers"}:
+        return "non_subject"
+    if normalized in {"subject", "detail", "details"}:
+        return "subject"
     return fallback
 
 

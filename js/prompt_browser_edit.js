@@ -1,4 +1,4 @@
-import { saveComposerCategorySettings, saveComposerTypeSettings } from "./prompt_composer_common.js";
+import { normalizeComposerSubjectType, saveComposerCategorySettings, saveComposerTypeSettings } from "./prompt_composer_common.js";
 import { api } from "../../scripts/api.js";
 import { getCategoryPromptEntries, getCategoryPromptEntriesForEndpoint, getCategoryPromptEntryForEndpoint } from "./prompt_store_adapters.js";
 import { mediaFileUrl } from "./path_browser.js";
@@ -36,7 +36,7 @@ function normalizeComposerSubjectKind(value, fallback = "other") {
 }
 
 function defaultComposerSubjectKind(subjectType) {
-    return String(subjectType || "").trim().toLowerCase() === "new_subject" ? "character" : "other";
+    return normalizeComposerSubjectType(subjectType) === "new_subject" ? "character" : "other";
 }
 
 function addPromptTypeChoice(choices, seen, value, label = null) {
@@ -113,10 +113,10 @@ function getPromptTypeMetadata(promptsData, promptType, composerLibrary = null) 
                 promptType: typeStem || normalizedPromptType,
                 typeFile: String(typeFile || `${normalizedKey}.json`).trim(),
                 typeName: String(typeData.name || normalizedPromptType).trim() || normalizedPromptType,
-                subjectType: String(typeData.subject_type || "subject").trim().toLowerCase() || "subject",
+                subjectType: normalizeComposerSubjectType(typeData.subject_type),
                 subjectKind: normalizeComposerSubjectKind(
                     typeData.subject_kind,
-                    defaultComposerSubjectKind(typeData.subject_type || "subject")
+                    defaultComposerSubjectKind(typeData.subject_type)
                 ),
                 promptPrefix: String(typeData.prefix || ""),
                 basePrompt: String(typeData.base_prompt || ""),
@@ -214,10 +214,10 @@ function getComposerCategoryMetadata(composerLibrary, category, promptType = "")
                 promptType: typeStem,
                 typeFile: String(typeFile || "").trim(),
                 typeName: String(typeData.name || typeStem || normalizedCategory).trim() || typeStem || normalizedCategory,
-                subjectType: String(typeData.subject_type || "subject").trim().toLowerCase() || "subject",
+                subjectType: normalizeComposerSubjectType(typeData.subject_type),
                 subjectKind: normalizeComposerSubjectKind(
                     typeData.subject_kind,
-                    defaultComposerSubjectKind(typeData.subject_type || "subject")
+                    defaultComposerSubjectKind(typeData.subject_type)
                 ),
                 typePromptPrefix: String(typeData.prefix || ""),
                 typeBasePrompt: String(typeData.base_prompt || ""),
@@ -797,7 +797,10 @@ function createButton(text, onClick, { primary = false, ...styles } = {}) {
 }
 
 function createSelect(value, options, styles = {}) {
-    const select = el("select", { width: "100%", ...styles });
+    // fbui-select uses flex:1 1 0 so it fills a card row and adds no width of
+    // its own. In this column that basis is the height, so the control
+    // collapses to a hairline. Keep a real row instead.
+    const select = el("select", { width: "100%", flex: "0 0 auto", ...styles });
     select.className = "fbui-select";
     for (const opt of options) {
         const option = document.createElement("option");
@@ -1474,13 +1477,13 @@ export function createPromptBrowserEditPanel(options) {
     }, "");
     groupBody.appendChild(groupNameValue);
 
-    const groupSubjectTypeInfoText = "Controls how prompts from this group behave in subject building.\nNew Subject starts a fresh subject block.\nNon Subject applies styling or modifiers without creating a subject.\nSubject adds details to the current subject.";
+    const groupSubjectTypeInfoText = "Controls how prompts from this group are composed.\nSubjects starts a fresh subject block.\nDetails adds to the current subject.\nModifiers applies styling without creating a subject.";
     const groupSubjectTypeLabelRow = el("div", {
         display: "flex",
         alignItems: "center",
         gap: "6px",
     });
-    const groupSubjectTypeLabel = el("label", { color: STYLE.textMuted, fontSize: "12px" }, "Subject Type");
+    const groupSubjectTypeLabel = el("label", { color: STYLE.textMuted, fontSize: "12px" }, "Type");
     groupSubjectTypeLabel.title = groupSubjectTypeInfoText;
     const groupSubjectTypeHint = el("span", {
         color: STYLE.textMuted,
@@ -1492,9 +1495,9 @@ export function createPromptBrowserEditPanel(options) {
     groupBody.appendChild(groupSubjectTypeLabelRow);
 
     const groupSubjectTypeSelect = createSelect("subject", [
-        { value: "new_subject", label: "New Subject" },
-        { value: "non_subject", label: "Non Subject" },
-        { value: "subject", label: "Subject" },
+        { value: "new_subject", label: "Subjects" },
+        { value: "subject", label: "Details" },
+        { value: "non_subject", label: "Modifiers" },
     ]);
     groupSubjectTypeSelect.addEventListener("change", () => _onChange());
     groupBody.appendChild(groupSubjectTypeSelect);
@@ -1504,13 +1507,13 @@ export function createPromptBrowserEditPanel(options) {
         flexDirection: "column",
         gap: "4px",
     });
-    const groupSubjectKindInfoText = "Only used for New Subject groups. Character and Animal each get their own First/Second numbering. Environment stays separate from character numbering.";
+    const groupSubjectKindInfoText = "Only used when Type is Subjects. Character and Animal each get their own First/Second numbering. Environment stays separate from character numbering.";
     const groupSubjectKindLabelRow = el("div", {
         display: "flex",
         alignItems: "center",
         gap: "6px",
     });
-    const groupSubjectKindLabel = el("label", { color: STYLE.textMuted, fontSize: "12px" }, "New Subject Kind");
+    const groupSubjectKindLabel = el("label", { color: STYLE.textMuted, fontSize: "12px" }, "Subject Kind");
     groupSubjectKindLabel.title = groupSubjectKindInfoText;
     const groupSubjectKindHint = el("span", {
         color: STYLE.textMuted,
@@ -1525,12 +1528,12 @@ export function createPromptBrowserEditPanel(options) {
     groupBody.appendChild(groupSubjectKindWrap);
 
     function syncGroupSubjectKindVisibility() {
-        const isNewSubject = String(groupSubjectTypeSelect.value || "subject").trim().toLowerCase() === "new_subject";
+        const isNewSubject = normalizeComposerSubjectType(groupSubjectTypeSelect.value) === "new_subject";
         groupSubjectKindWrap.style.display = isNewSubject ? "flex" : "none";
     }
 
     groupSubjectTypeSelect.addEventListener("change", () => {
-        if (String(groupSubjectTypeSelect.value || "subject").trim().toLowerCase() === "new_subject") {
+        if (normalizeComposerSubjectType(groupSubjectTypeSelect.value) === "new_subject") {
             groupSubjectKindSelect.value = normalizeComposerSubjectKind(
                 groupSubjectKindSelect.value,
                 defaultComposerSubjectKind(groupSubjectTypeSelect.value)
@@ -2381,13 +2384,13 @@ export function createPromptBrowserEditPanel(options) {
     function hasUnsavedChanges() {
         const currentName = String(promptNameInput.value || "").trim();
         const currentText = String(promptTextArea.value || "").trim();
-        const currentGroupSubjectType = String(groupSubjectTypeSelect.value || "subject").trim().toLowerCase() || "subject";
+        const currentGroupSubjectType = normalizeComposerSubjectType(groupSubjectTypeSelect.value);
         const currentGroupSubjectKind = normalizeComposerSubjectKind(
             groupSubjectKindSelect.value,
             defaultComposerSubjectKind(currentGroupSubjectType)
         );
         const currentUsesSubjectKind = currentGroupSubjectType === "new_subject";
-        const loadedUsesSubjectKind = String(loadedGroupSubjectType || "subject").trim().toLowerCase() === "new_subject";
+        const loadedUsesSubjectKind = normalizeComposerSubjectType(loadedGroupSubjectType) === "new_subject";
         const currentGroupPromptPrefix = String(groupPrefixInput.value || "").trim();
         const currentGroupBasePrompt = String(groupBasePromptInput.value || "").trim();
         const currentCategoryBasePrompt = String(categoryBasePromptInput.value || "").trim();
@@ -2572,15 +2575,15 @@ export function createPromptBrowserEditPanel(options) {
         }
         const typeMeta = getPromptTypeMetadata(node?.prompts, selectedPromptType || loadedGroupPromptType || "", node?.composerPromptLibrary);
         groupNameValue.textContent = String(typeMeta.typeName || typeMeta.promptType || "").trim() || "No prompt group selected";
-        groupSubjectTypeSelect.value = String(typeMeta.subjectType || "subject").trim().toLowerCase() || "subject";
+        groupSubjectTypeSelect.value = normalizeComposerSubjectType(typeMeta.subjectType);
         groupSubjectKindSelect.value = normalizeComposerSubjectKind(
             typeMeta.subjectKind,
-            defaultComposerSubjectKind(typeMeta.subjectType || "subject")
+            defaultComposerSubjectKind(typeMeta.subjectType)
         );
         groupPrefixInput.value = String(typeMeta.promptPrefix || "");
         groupBasePromptInput.value = String(typeMeta.basePrompt || "");
         loadedGroupPromptType = String(typeMeta.promptType || "").trim();
-        loadedGroupSubjectType = String(typeMeta.subjectType || "subject").trim().toLowerCase() || "subject";
+        loadedGroupSubjectType = normalizeComposerSubjectType(typeMeta.subjectType);
         loadedGroupSubjectKind = normalizeComposerSubjectKind(
             typeMeta.subjectKind,
             defaultComposerSubjectKind(typeMeta.subjectType || "subject")

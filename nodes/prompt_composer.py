@@ -19,6 +19,7 @@ from ..py.prompt_composer_store import (
     PromptComposerStore,
     _find_category_case_insensitive,
     _find_prompt_case_insensitive,
+    _normalize_subject_type,
 )
 from ..py.workflow_data_utils import build_v2_recipe_data_from_prompt, ensure_v2_recipe_data
 from ..py.lora_utils import get_lora_relative_path
@@ -1237,7 +1238,7 @@ class PromptComposer:
             formatted_plain = _format_fragment(text, part.get("strength", 1.0)) if use_strength else str(text or "").strip()
             formatted_json = _format_json_description(text, part.get("strength", 1.0), use_strength=use_strength)
             subject_number = part.get("effective_subject_number", SUBJECT_MIN)
-            subject_type = str(category_data.get("_subject_type_") or "subject").strip().lower() or "subject"
+            subject_type = _normalize_subject_type(category_data.get("_subject_type_"))
             subject_kind = _normalize_subject_kind(
                 category_data.get("_subject_kind_"),
                 _default_subject_kind(subject_type),

@@ -59,8 +59,20 @@ function normalizeComposerSubjectKind(value, fallback = "other") {
     return fallback;
 }
 
+// Stored values stay new_subject / subject / non_subject. Older files and the
+// current labels (Subjects, Details, Modifiers) all read as those three.
+export function normalizeComposerSubjectType(value, fallback = "subject") {
+    const normalized = String(value || "").trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+    if (normalized === "new subject" || normalized === "subjects") return "new_subject";
+    if (normalized === "non subject" || normalized === "non subjects" || normalized === "modifier" || normalized === "modifiers") {
+        return "non_subject";
+    }
+    if (normalized === "subject" || normalized === "detail" || normalized === "details") return "subject";
+    return fallback;
+}
+
 function defaultComposerSubjectKind(subjectType) {
-    return String(subjectType || "").trim().toLowerCase() === "new_subject" ? "character" : "other";
+    return normalizeComposerSubjectType(subjectType) === "new_subject" ? "character" : "other";
 }
 
 function parseComposerCategoryKey(category) {
@@ -113,7 +125,7 @@ function flattenComposerType(typeFile, typeData, flatData) {
     const typeName = String(typeData.name || "").trim() || typeKey || "Misc";
     const typePrefix = String(typeData.prefix || "");
     const typeBasePrompt = String(typeData.base_prompt || "");
-    const typeSubjectType = String(typeData.subject_type || "subject").trim().toLowerCase() || "subject";
+    const typeSubjectType = normalizeComposerSubjectType(typeData.subject_type);
     const typeSubjectKind = normalizeComposerSubjectKind(typeData.subject_kind, defaultComposerSubjectKind(typeSubjectType));
     const typeNsfw = typeData.nsfw === true;
     const categories = typeData.categories;
@@ -230,7 +242,7 @@ export async function saveComposerTypeSettings(settings) {
                 type_file: settings.typeFile || "",
                 prompt_type: settings.promptType || "",
                 type_name: settings.typeName || "",
-                subject_type: settings.subjectType || "subject",
+                subject_type: normalizeComposerSubjectType(settings.subjectType),
                 subject_kind: normalizeComposerSubjectKind(
                     settings.subjectKind,
                     defaultComposerSubjectKind(settings.subjectType || "subject")

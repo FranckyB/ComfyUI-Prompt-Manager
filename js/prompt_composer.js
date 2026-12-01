@@ -10,6 +10,7 @@ import {
     getComposerEntry,
     flattenComposerLibrary,
     COMPOSER_ENDPOINT_PREFIX,
+    normalizeComposerSubjectType,
     resolveComposerCategoryKey,
 } from "./prompt_composer_common.js";
 
@@ -997,7 +998,7 @@ function clampSubjectNumber(value, fallback = SUBJECT_MIN) {
 }
 
 function padSubjectNumber(value) {
-    if (clampSubjectNumber(value) === SUBJECT_NONE) return "NS";
+    if (clampSubjectNumber(value) === SUBJECT_NONE) return "Mod";
     return String(clampSubjectNumber(value)).padStart(2, "0");
 }
 
@@ -1146,7 +1147,7 @@ function getCategoryPromptType(node, category) {
 function getCategorySubjectType(node, category) {
     const resolvedCategory = resolveComposerCategoryKey(node?.prompts || {}, category);
     const raw = node?.prompts?.[resolvedCategory]?._subject_type_;
-    return String(raw || "").trim().toLowerCase();
+    return normalizeComposerSubjectType(raw);
 }
 
 function categoryShouldBeNonSubject(node, category) {
@@ -2133,7 +2134,7 @@ function ensureComposerUi(node) {
 
         addItem(
             resolvedPart?.effective_subject_number === SUBJECT_NONE
-                ? "Not Subject"
+                ? "Modifier"
                 : resolvedPart?.subject_locked
                 ? `Subject #${padSubjectNumber(resolvedPart.subject_number)} (custom)`
                 : `Subject #${padSubjectNumber(resolvedPart?.effective_subject_number ?? SUBJECT_MIN)} (auto)`,
@@ -2188,7 +2189,7 @@ function ensureComposerUi(node) {
                 };
             });
         }, !anyAutoEligible);
-        addItem("Not Subject", () => {
+        addItem("Modifier", () => {
             updateContextParts(partIndex, (currentPart) => ({
                 ...currentPart,
                 subject_number: SUBJECT_NONE,
@@ -2350,6 +2351,9 @@ function ensureComposerUi(node) {
 
             const card = document.createElement("div");
             card.dataset.composerPartCard = "1";
+            // Middle-click mutes this prompt. The kit's panel pan must not
+            // cancel that pointerdown, or auxclick never fires.
+            card.dataset.fbuiKeepMiddle = "1";
             const cardBorderColor = subjectAccent.border;
             const cardShadowParts = [];
             if (isSubjectAnchor) {
@@ -2482,7 +2486,7 @@ function ensureComposerUi(node) {
             subjectBadge.type = "button";
             subjectBadge.textContent = `#${padSubjectNumber(part.effective_subject_number)}`;
             subjectBadge.title = part.effective_subject_number === SUBJECT_NONE
-                ? "Not a subject. Click to attach to the previous subject, middle- or right-click to reset."
+                ? "Modifier. Click to attach to the previous subject, middle- or right-click to reset."
                 : part.subject_locked
                 ? "Custom subject. Click to advance, Shift-click to go back, middle- or right-click to reset."
                 : "Auto subject. Click to create a custom subject, middle- or right-click to reset.";

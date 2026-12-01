@@ -58,9 +58,15 @@ function onWheel(event) {
   app.canvas.processMouseWheel(event);
 }
 
+// A control that uses the middle button itself (Prompt Composer mute).
+// Cancelling pointerdown would swallow the auxclick it listens for.
+function keepsMiddleButton(target) {
+  return !!target?.closest?.("[data-fbui-keep-middle]");
+}
+
 // Middle-button pan starts over a panel too.
 function onPointerDown(event) {
-  if (!app.canvas || event.button !== 1 || !panelRoot(event.target)) return;
+  if (!app.canvas || event.button !== 1 || !panelRoot(event.target) || keepsMiddleButton(event.target)) return;
   forwardedPointer = event.pointerId;
   event.preventDefault();
   event.stopPropagation();
