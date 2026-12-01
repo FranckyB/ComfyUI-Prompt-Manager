@@ -1197,6 +1197,16 @@ export function setHideNSFW(value) {
     _sessionHideNSFW = value;
 }
 
+// The prompt this browser was opened on, including a category marked NSFW.
+function currentPromptIsNsfw(node, category, name, endpointPrefix) {
+    const key = endpointPrefix === "/prompt-manager/compose" ? resolveComposerCategoryKey(node, category) : category;
+    const categoryData = node?.prompts?.[key];
+    if (!categoryData || typeof categoryData !== "object") return false;
+    if (categoryData.__meta__?.nsfw === true || categoryData._type_nsfw_ === true) return true;
+    if (!name) return false;
+    return getCategoryPromptEntry(categoryData, name, endpointPrefix)?.nsfw === true;
+}
+
 export function getViewMode(compactBrowser = false, scope = "manager") {
     const prefScope = normalizeBrowserPrefScope(scope);
     const sessionMode = _sessionViewModeByScope[prefScope];
@@ -1450,6 +1460,9 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
     const clearSelectionOnCategorySwitch = options?.clearSelectionOnCategorySwitch === true;
     const multiSelectActionMode = String(options?.multiSelectActionMode || "select").trim().toLowerCase();
     const endpointPrefix = typeof options?.endpointPrefix === "string" ? options.endpointPrefix : "/prompt-manager-advanced";
+    // A node already using an NSFW prompt opens with those prompts visible.
+    // The preference applies again on the next page load.
+    if (currentPromptIsNsfw(node, currentCategory, currentPrompt, endpointPrefix)) setHideNSFW(false);
     const promptStrength = _normalizeThumbnailPromptStrength(options?.promptStrength);
     const thumbnailGenerationMode = String(options?.thumbnailGenerationMode || "image").trim().toLowerCase() || "image";
     const showCategoryTypeFilter = endpointPrefix === "/prompt-manager/compose";

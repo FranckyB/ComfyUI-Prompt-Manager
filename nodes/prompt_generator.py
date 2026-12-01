@@ -28,7 +28,7 @@ YELLOW      = "\033[33m"
 RED         = "\033[31m"
 GREEN       = "\033[32m"
 
-from ..py.model_manager import get_local_models, get_model_path, is_model_local, download_model, get_mmproj_path, has_vision_support, get_native_models
+from ..py.model_manager import get_local_models, get_model_path, is_model_local, download_model, get_mmproj_path, has_vision_support, get_native_models, preferred_native_model, resolve_native_model
 
 # ComfyUI interrupt helper
 import comfy.model_management
@@ -1403,7 +1403,7 @@ class PromptGenerator:
     def _native_encoder_choices(cls):
         """(use default) only when a preferred native model is set. Otherwise the
         node starts on (select model) and will not guess a text encoder."""
-        preferred = str(_preferences_cache.get("preferred_native_model", "") or "").strip()
+        preferred = preferred_native_model()
         first = "(use default)" if preferred else "(select model)"
         return [first] + get_native_models(), first
 
@@ -2398,7 +2398,7 @@ class PromptGenerator:
         """Load a native text encoder as a CLIP loader would. The last one stays
         with the node until a run asks to unload it. Nothing is guessed: a text
         encoder that can write prompts has to be chosen, on the node or in settings."""
-        preferred = str(_preferences_cache.get("preferred_native_model", "") or "").strip()
+        preferred = preferred_native_model()
         name = name.strip() if isinstance(name, str) else ""
         if name in ("", "(select model)", "(Select Model)") or (name in ("(use default)", "(Use Default)", "(Use Defaults)", "Select Default") and not preferred):
             message = (
@@ -2409,14 +2409,15 @@ class PromptGenerator:
             print_pg("Warning       :", message, YELLOW)
             raise RuntimeError(message)
         if name in ("(use default)", "(Use Default)", "(Use Defaults)", "Select Default"):
-            if preferred not in get_native_models():
+            resolved = resolve_native_model(preferred)
+            if not resolved:
                 message = (
                     f"Preferred Native Model '{preferred}' was not found in models/text_encoders. "
                     "Pick a text encoder on the node, or choose another one in settings."
                 )
                 print_pg("Warning       :", message, YELLOW)
                 raise RuntimeError(message)
-            name = preferred
+            name = resolved
         cached = getattr(self, "_native", None)
         if cached and cached[0] == name:
             clip = cached[1]

@@ -395,13 +395,17 @@ app.registerExtension({
             });
             const nativePreference = app.ui.settings.getSettingValue("PromptManager.PreferredNativeModel");
             knownNativePreference = normalizeNativeModelSettingValue(nativePreference);
-            if (!knownNativePreference && nativePreference !== NONE_NATIVE_MODEL) {
+            // Only the old auto-select sentinel is rewritten. A setting that has
+            // not loaded yet is null, and writing (None) over it would drop the
+            // model the user already chose.
+            if (nativePreference === AUTO_SELECT_MODEL_OPTION) {
                 app.ui.settings.setSettingValue("PromptManager.PreferredNativeModel", NONE_NATIVE_MODEL);
+                knownNativePreference = "";
             }
             await fetch("/prompt-manager/save-preference", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ key: "preferred_native_model", value: normalizeNativeModelSettingValue(app.ui.settings.getSettingValue("PromptManager.PreferredNativeModel")) })
+                body: JSON.stringify({ key: "preferred_native_model", value: knownNativePreference })
             });
             await refreshNativeModelOptions(preferredNativeModelSetting);
             await refreshPreferredModelOptions(preferredModelSetting);

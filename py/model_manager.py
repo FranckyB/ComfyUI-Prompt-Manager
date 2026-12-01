@@ -1,6 +1,7 @@
 """
 Utility functions for managing llama.cpp models
 """
+import json
 import os
 import re
 import folder_paths
@@ -75,11 +76,50 @@ async def save_preference(request):
         return server.web.json_response({"success": False, "error": str(e)}, status=500)
 
 
+def _saved_setting(key):
+    """A ComfyUI setting as stored for the default user. The in-memory copy is
+    only filled when the page pushes it, so a restart would otherwise forget it."""
+    path = os.path.join(folder_paths.get_user_directory(), "default", "comfy.settings.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            value = json.load(handle).get(key, "")
+    except (OSError, json.JSONDecodeError, TypeError):
+        return ""
+    if isinstance(value, dict):
+        value = value.get("value") or value.get("text") or ""
+    value = str(value or "").strip()
+    if value in ("", "(None)", "Default (auto-select)"):
+        return ""
+    return value
+
+
+def preferred_native_model():
+    """The text encoder '(use default)' stands for."""
+    cached = str(_preferences_cache.get("preferred_native_model", "") or "").strip()
+    if cached and cached not in ("(None)", "Default (auto-select)"):
+        return cached
+    return _saved_setting("PromptManager.PreferredNativeModel")
+
+
 def get_native_models():
     """Every .safetensors text encoder ComfyUI lists, in folder order."""
     names = [name for name in folder_paths.get_filename_list("text_encoders")
              if name.replace("\\", "/").lower().endswith(".safetensors")]
     return sorted(names, key=lambda name: name.replace("\\", "/").lower())
+
+
+def resolve_native_model(name):
+    """The listed text encoder `name` refers to, whatever slash style it uses."""
+    wanted = str(name or "").replace("\\", "/").strip().lower()
+    if not wanted:
+        return ""
+    models = get_native_models()
+    for candidate in models:
+        if candidate.replace("\\", "/").lower() == wanted:
+            return candidate
+    file_name = wanted.split("/")[-1]
+    matches = [candidate for candidate in models if candidate.replace("\\", "/").lower().split("/")[-1] == file_name]
+    return matches[0] if len(matches) == 1 else ""
 
 
 @server.PromptServer.instance.routes.get("/prompt-manager/native-models")

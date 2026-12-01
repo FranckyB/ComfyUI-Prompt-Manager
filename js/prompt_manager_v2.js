@@ -23,7 +23,7 @@ import { confirm, openMenu } from "./fbui/modal.js";
 import { FONT, ROW_HEIGHT } from "./fbui/theme.js";
 import { comboValues, findWidget, hideInputsInDef, hideWidget } from "./fbui/widgets.js";
 import { DEFAULT_THUMBNAIL, exportPromptsJSON, getLoraManagerPreviewTooltip, PMA_THEME } from "./prompt_manager_advanced.js";
-import { getHideNSFW, hasComposeLikePayload, hasLayoutPayload, hasRecipeLikePayload, openPromptBrowserForSave, showThumbnailBrowser } from "./prompt_browser.js";
+import { getHideNSFW, hasComposeLikePayload, hasLayoutPayload, hasRecipeLikePayload, openPromptBrowserForSave, setHideNSFW, showThumbnailBrowser } from "./prompt_browser.js";
 import { buildSavePromptRequestBodyForEndpoint, isHiddenPromptEntryKey, PROMPT_ADVANCED_ENDPOINT_PREFIX as ENDPOINT } from "./prompt_store_adapters.js";
 
 const NODE_NAME = "PromptManagerV2";
@@ -300,8 +300,11 @@ function select(node, category, name) {
 }
 
 async function step(node, delta) {
+    const current = selection(node);
+    if (!node.prompts || Object.keys(node.prompts).length === 0 || !(await mayLeave(node))) return;
+    if (current.name && isNsfw(node, current.category, current.name)) setHideNSFW(false);
     const list = allPrompts(node);
-    if (!list.length || !(await mayLeave(node))) return;
+    if (!list.length) return;
     const { category, name } = selection(node);
     const at = list.findIndex((item) => item.category === category && item.name === name);
     const next = list[(at + delta + list.length) % list.length] ?? list[0];
@@ -310,7 +313,13 @@ async function step(node, delta) {
 
 async function browse(node) {
     const { category, name } = selection(node);
-    const picked = await showThumbnailBrowser(node, category, name, { endpointPrefix: ENDPOINT, loadPromptsFn: loadPrompts, filterEmptyCategories: true, showAllCategoriesToggle: true });
+    const picked = await showThumbnailBrowser(node, category, name, {
+        endpointPrefix: ENDPOINT,
+        loadPromptsFn: loadPrompts,
+        filterEmptyCategories: true,
+        showAllCategoriesToggle: true,
+        showNSFWOnOpen: Boolean(name) && isNsfw(node, category, name),
+    });
     if (!picked?.prompt || (picked.category === category && picked.prompt === name) || !(await mayLeave(node))) return;
     select(node, picked.category, picked.prompt);
 }
@@ -762,8 +771,36 @@ function setupNode(node) {
     });
 }
 
+// ComfyUI's cache treats a lazy input as an ancestor. With Prompt input off,
+// the link has to leave the queued prompt, or a random seed on the node
+// feeding it invalidates this node and everything after it.
+let promptInputMasked = false;
+
+function maskUnusedPromptInput() {
+    if (promptInputMasked || typeof app.graphToPrompt !== "function") return;
+    promptInputMasked = true;
+    const original = app.graphToPrompt.bind(app);
+    app.graphToPrompt = async function (...args) {
+        const result = await original(...args);
+        const prompt = result?.output && typeof result.output === "object"
+            ? result.output
+            : (result?.prompt && typeof result.prompt === "object" ? result.prompt : null);
+        if (!prompt) return result;
+        for (const node of Object.values(prompt)) {
+            if (node?.class_type !== NODE_NAME || !node.inputs) continue;
+            const useInput = node.inputs.use_prompt_input;
+            const on = useInput === true || useInput === 1 || useInput === "1" || useInput === "true";
+            if (!on) delete node.inputs.prompt;
+        }
+        return result;
+    };
+}
+
 app.registerExtension({
     name: "PromptManager.PromptManagerV2",
+    setup() {
+        maskUnusedPromptInput();
+    },
     beforeRegisterNodeDef(nodeType, nodeData) {
         if (nodeData.name !== NODE_NAME) return;
         hideInputsInDef(nodeData, ["category", "name", "use_prompt_input", "lora_mode", "text", "state"]);
