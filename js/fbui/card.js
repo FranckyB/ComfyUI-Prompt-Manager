@@ -29,10 +29,20 @@ import { cardHeight, choiceLabel, isGroupHeader, rowHeight, rowKind, rowTops, so
 import { ensureNodeMinHeight, fillNodeHeight, pinHeight, WIDGET_FRAME } from "./layout.js";
 import { makeScrub, scrubSteps } from "./scrub.js";
 import { ensureKitCss, FONT, GROUP_HEIGHT, ROW_HEIGHT, UNIT_SLOT_WIDTH } from "./theme.js";
-import { comboValues, commitWidgetValue, findWidget, hideWidget, widgetLinked, widgetSlot, widgetTooltip } from "./widgets.js";
+import { comboValues, commitWidgetValue, findWidget, hideWidgetFace, watchPromotedWidgets, widgetLinked, widgetSlot, widgetTooltip } from "./widgets.js";
 
 export const CARD_WIDGET = "fbui_card";
 const WRAPPER_TOP = 10;
+// Widths the kit used to force on every card. A node still sitting on one of
+// them was not sized by hand, so it can shrink to the width it needs now.
+const OLD_WIDTH_FLOORS = new Set([260, 280]);
+
+function cardWidth(node, minWidth) {
+  const current = Math.round(Number(node.size?.[0]) || 0);
+  const needed = Math.round(Number(node.computeSize?.()?.[0]) || minWidth);
+  if (OLD_WIDTH_FLOORS.has(current) && needed > 0 && needed < current) return needed;
+  return Math.max(minWidth, current || minWidth);
+}
 
 function isFloatWidget(widget) {
   const precision = widget?.options?.precision;
@@ -107,9 +117,17 @@ export function mountCard(node, { rows, minWidth = 280, first = false } = {}) {
     },
     switch(name, row, into) {
       const words = row.offText || row.onText ? [row.offText ?? "off", row.onText ?? "on"] : null;
-      const control = toggleSwitch({ words, title: row.title ?? widgetTooltip(node, name), onPick: (value) => setWidget(name, value) });
+      const control = toggleSwitch({
+        words,
+        title: row.title ?? widgetTooltip(node, name),
+        onPick: (value) => { if (!control.root.disabled) setWidget(name, value); },
+      });
       into.append(control.root);
-      return (vals) => control.set(Boolean(vals[name]));
+      return (vals) => {
+        const frozen = row.frozen?.(vals, node) === true;
+        control.root.disabled = frozen;
+        control.set(!frozen && Boolean(vals[name]));
+      };
     },
     select(name, row, into) {
       const widget = findWidget(node, name);
@@ -201,7 +219,7 @@ export function mountCard(node, { rows, minWidth = 280, first = false } = {}) {
       for (const name of names) {
         const widget = findWidget(node, name);
         if (widget) {
-          hideWidget(widget);
+          hideWidgetFace(widget);
           managed.add(name);
         }
       }
@@ -240,7 +258,7 @@ export function mountCard(node, { rows, minWidth = 280, first = false } = {}) {
     for (const name of names) {
       const widget = findWidget(node, name);
       if (widget) {
-        hideWidget(widget);
+        hideWidgetFace(widget);
         managed.add(name);
       }
     }
@@ -395,7 +413,7 @@ export function mountCard(node, { rows, minWidth = 280, first = false } = {}) {
       const current = Number(node.size?.[1]) || 0;
       const target = card.byHand && !card.restoring ? current + change : current;
       const floor = Number(node.computeSize?.()?.[1]) || 0;
-      node.setSize?.([Math.max(minWidth, node.size?.[0] || minWidth), Math.max(floor, target)]);
+      node.setSize?.([cardWidth(node, minWidth), Math.max(floor, target)]);
       node.graph?.setDirtyCanvas?.(true, true);
     }
     node._widgetSlotsDirty = true;
@@ -416,11 +434,13 @@ export function mountCard(node, { rows, minWidth = 280, first = false } = {}) {
     const target = findWidget(node, name);
     if (target) chainCallback(target, "callback", () => refresh());
   }
+  watchPromotedWidgets(node);
+  chainCallback(node, "onAdded", () => watchPromotedWidgets(node));
   chainCallback(node, "onConfigure", () => {
     card.restoring = true;
     queueMicrotask(() => {
       try {
-        for (const name of managed) hideWidget(findWidget(node, name));
+        for (const name of managed) hideWidgetFace(findWidget(node, name));
         refresh();
       } finally {
         card.restoring = false;

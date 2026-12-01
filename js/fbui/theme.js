@@ -120,6 +120,7 @@ export function kitCss() {
 .fbui-switch.on .word{color:${T.ink}}
 .fbui-switch:hover .track::after{background:${T.inkHover}}
 .fbui-switch:focus-visible{outline:2px solid ${T.brand};outline-offset:1px;border-radius:${RADIUS_XS}px}
+.fbui-switch:disabled{opacity:.45;cursor:default}
 /* A dropdown never sizes a card: width:0 with grow fills the row the same
    way width:100% did, but contributes nothing of its own to the card's
    intrinsic width. Nodes 2.0 lays a node out by its content, so a select
@@ -192,6 +193,9 @@ textarea.fbui-text{background:${T.card};border-color:${T.plateEdge};font-size:13
 .fbui-stage-empty{position:absolute;inset:0;display:grid;place-items:center;padding:12px;color:${T.faint};font:11px ${FONT};text-align:center;pointer-events:none}
 .fbui-stage-tools{position:absolute;top:6px;right:6px;display:flex;gap:4px;z-index:2}
 .fbui-stage-tools .fbui-btn{height:20px;padding:0 7px;font-size:10px;letter-spacing:.04em;background:rgba(16,19,23,.82)}
+.fbui-stage-tools .fbui-btn.open-preview{width:40px;height:40px;opacity:.28}
+.fbui-stage-tools .fbui-btn.open-preview svg{width:26px;height:26px}
+.fbui-stage-tools .fbui-btn.open-preview:hover{opacity:1}
 .fbui-stage-tools .fbui-btn:hover{background:${T.fillHover}}
 .fbui-stage-tools .fbui-btn.on{background:${T.lit};box-shadow:inset 0 0 0 1px ${T.brand};color:${T.litInk}}
 .fbui-caption{box-sizing:border-box;width:100%;height:${CAPTION_HEIGHT}px;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 10px;border:1px solid ${T.plateEdge};border-radius:${RADIUS + 2}px;background:${T.plate};color:${T.label};font:600 11px ${FONT};font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:auto}

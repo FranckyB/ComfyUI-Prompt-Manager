@@ -5,9 +5,30 @@
 // The hidden flag does the rendering work in both renderers: the classic canvas
 // skips an extension-suppressed widget in getLayoutWidgets and isWidgetRowVisible,
 // and Nodes 2.0 filters its widget list on `widget.options.hidden`.
+//
+// That flag also drops the widget from the subgraph promotion list (every
+// surface is suppressed). A card hides the stock row by surface instead, so
+// the widget still shows up there and promotes as a normal input.
 
 const STASH = Symbol.for("fbui.hiddenWidget");
+const FACE = Symbol.for("fbui.faceWidget");
 const PAINT_KEYS = ["computeSize", "computeLayoutSize", "draw"];
+// Off the node face, still listed in the panel the subgraph promotes from.
+const NODE_OFF = { canvas: "never", vueNode: "never", panel: "shown" };
+
+function prototypeAccess(widget, name) {
+  for (let obj = Object.getPrototypeOf(widget); obj; obj = Object.getPrototypeOf(obj)) {
+    const desc = Object.getOwnPropertyDescriptor(obj, name);
+    if (desc) return desc;
+  }
+  return null;
+}
+
+function faceOptions(next) {
+  const options = { ...(next ?? {}), surfaces: { ...NODE_OFF } };
+  delete options.hidden;
+  return options;
+}
 
 export function hideWidget(widget) {
   if (!widget) return false;
@@ -29,11 +50,20 @@ export function hideWidget(widget) {
   try {
     Object.defineProperty(widget, "options", {
       configurable: true,
-      enumerable: true,
+      enumerable: false,
       get: () => options,
       set: (next) => {
         options = next ?? {};
         options.hidden = true;
+        // A replacement options object brings its own enumerable values list.
+        if (Array.isArray(options.values)) {
+          Object.defineProperty(options, "values", {
+            configurable: true,
+            enumerable: false,
+            writable: true,
+            value: options.values,
+          });
+        }
       },
     });
   } catch {
@@ -72,6 +102,95 @@ export function showWidget(widget) {
 
 export function isWidgetHidden(widget) {
   return Boolean(widget?.[STASH]);
+}
+
+// Hide the stock row of a widget the card draws, without the `hidden` flag.
+// `hidden` sets byExtension, and ComfyUI then omits the widget from the list
+// a subgraph can promote. Surfaces take it off the node (classic and Nodes
+// 2.0) and leave it on that list. A linked widget would otherwise open a
+// canvas row again, because a connection counts as visible; the card already
+// draws that socket, so the connection flag stays off on this widget only.
+export function hideWidgetFace(widget) {
+  if (!widget) return false;
+  widget[FACE] = true;
+  if (Object.prototype.hasOwnProperty.call(widget, "options")) delete widget.options;
+  const hidden = prototypeAccess(widget, "hidden");
+  const optionsDesc = prototypeAccess(widget, "options");
+  const connected = prototypeAccess(widget, "connectionSuppressed");
+  if (hidden?.set) hidden.set.call(widget, false);
+  else widget.hidden = false;
+  if (widget.options) delete widget.options.hidden;
+  if (optionsDesc?.set && !Object.prototype.hasOwnProperty.call(widget, "options")) {
+    Object.defineProperty(widget, "options", {
+      configurable: true,
+      enumerable: true,
+      get: () => optionsDesc.get?.call(widget),
+      set: (next) => {
+        if (widget.options) delete widget.options.hidden;
+        optionsDesc.set.call(widget, faceOptions(next));
+      },
+    });
+  }
+  if (hidden?.set) {
+    Object.defineProperty(widget, "hidden", {
+      configurable: true,
+      enumerable: true,
+      get: () => false,
+      set: () => hidden.set.call(widget, false),
+    });
+  }
+  if (connected?.set) {
+    connected.set.call(widget, false);
+    Object.defineProperty(widget, "connectionSuppressed", {
+      configurable: true,
+      enumerable: true,
+      get: () => false,
+      set: () => connected.set.call(widget, false),
+    });
+  }
+  const next = faceOptions(optionsDesc?.get ? optionsDesc.get.call(widget) : widget.options);
+  if (optionsDesc?.set) optionsDesc.set.call(widget, next);
+  else widget.options = next;
+  if (widget.element) widget.element.style.display = "none";
+  return true;
+}
+
+// A promoted copy inherits the source widget's "off the node" surfaces, which
+// would leave the subgraph input with nothing to connect. The card stays on
+// the node inside; the exposed widget is an ordinary input.
+export function showPromotedWidget(node, detail) {
+  const widget = detail?.widget;
+  if (!widget?.[FACE] || findWidget(node, widget.name) !== widget) return;
+  const host = detail.subgraphNode;
+  const interior = host?.subgraph;
+  if (!host) return;
+  const slot = host.inputs?.find((input) => {
+    const exposed = input._subgraphSlot;
+    if (!exposed) return false;
+    return (exposed.linkIds ?? []).some((id) => {
+      const resolved = interior?.getLink?.(id)?.resolve?.(interior);
+      const name = resolved?.input?.widget?.name ?? resolved?.input?.name;
+      return resolved?.inputNode === node && name === widget.name;
+    });
+  });
+  const promoted = slot?._widget ?? host.widgets?.find((item) => item.name === slot?.name);
+  const box = promoted?.options;
+  if (!box) return;
+  delete box.hidden;
+  delete box.surfaces;
+  const exposed = { ...box };
+  delete exposed.hidden;
+  delete exposed.surfaces;
+  promoted.options = exposed;
+}
+
+const PROMOTE_WATCH = Symbol.for("fbui.promoteWatch");
+
+export function watchPromotedWidgets(node) {
+  const events = node.graph?.events;
+  if (!events || node[PROMOTE_WATCH]) return;
+  node[PROMOTE_WATCH] = true;
+  events.addEventListener("widget-promoted", (event) => showPromotedWidget(node, event.detail));
 }
 
 // Mark inputs hidden in the node definition, before any widget exists. The

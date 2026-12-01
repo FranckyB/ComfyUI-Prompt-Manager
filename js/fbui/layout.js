@@ -88,7 +88,17 @@ export function holdNodeMinWidth(widget, minWidth) {
     node.computeSize = function (out) {
       const size = inherited.call(this, out);
       const floor = nodeWidthFloor(this);
-      if (size && size[0] < floor) size[0] = floor;
+      // The width probe asks for a huge minimum so it can see what the
+      // frontend adds. Leave that measurement alone.
+      if (!size || !(floor > 0) || size[0] >= PROBE_WIDTH) return size;
+      // LiteGraph widens a node from 140 to 210 the moment it has any widget,
+      // and a card always does. The widgets setter rejects null, so the bump
+      // is removed here instead of by clearing the list. A title or a socket
+      // label that comes out wider than 210 is left as it is.
+      const nodeWidth = Number(globalThis.LiteGraph?.NODE_WIDTH) || 140;
+      const widgetMin = nodeWidth * 1.5;
+      if (size[0] <= widgetMin) size[0] = Math.max(floor, nodeWidth);
+      else if (size[0] < floor) size[0] = floor;
       return size;
     };
   }
