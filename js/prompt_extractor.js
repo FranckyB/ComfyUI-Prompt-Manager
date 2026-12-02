@@ -1,15 +1,21 @@
 /**
- * PromptExtractor Extension for ComfyUI
- * Adds image preview functionality for the extractor node
+ * Prompt Extractor and Workflow Extractor: a card in the suite's look, as
+ * Load Image+ (Source row with ‹ › and Browse, the preview, a frame picker
+ * for videos, the picture's size). The file's metadata is read here and
+ * handed to Python, which extracts from it at run time.
  */
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { createFileBrowserModal } from "./file_browser.js";
 import { mediaFileUrl, getMediaRoots, classifySelection } from "./path_browser.js";
-
-// Placeholder image path - loaded from static PNG file
-const PLACEHOLDER_IMAGE_PATH = new URL("./placeholder.png", import.meta.url).href;
+import { mountCard } from "./fbui/card.js";
+import { notifyChange } from "./fbui/comfy.js";
+import { button, helpBadge, ICONS, rail } from "./fbui/controls.js";
+import { chainCallback, el } from "./fbui/dom.js";
+import { makeScrub } from "./fbui/scrub.js";
+import { CAPTION_HEIGHT, ROW_HEIGHT } from "./fbui/theme.js";
+import { comboValues, findWidget, hideInputsInDef, hideWidget } from "./fbui/widgets.js";
 
 // Track videos that the browser cannot decode (H265/yuv444) - skip browser attempts on scrub
 const _nonBrowserDecodableVideos = new Set();
@@ -17,13 +23,6 @@ const _nonBrowserDecodableVideos = new Set();
 function isAbsolutePath(value) {
     if (!value) return false;
     return /^([a-zA-Z]:[\\/]|\\\\|\/)/.test(value);
-}
-
-function hideWidget(widget) {
-    if (!widget) return;
-    widget.hidden = true;
-    widget.computeSize = () => [0, -4];
-    if (widget.inputEl) widget.inputEl.style.display = "none";
 }
 
 function buildPreviewUrl(filename, viewType) {
@@ -1190,1130 +1189,240 @@ function showVideoPreviewModal(filename, viewType) {
     video.focus();
 }
 
-/**
- * Check if filename is a video file
- */
+// ---------------------------------------------------------------- files
+
+const VIDEO_EXTENSIONS = ["mp4", "webm", "mov", "avi", "mkv", "m4v", "wmv"];
+const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+const extensionOf = (filename) => String(filename || "").split(".").pop().toLowerCase();
+
 function isVideoFile(filename) {
-    if (!filename) return false;
-    const ext = filename.split('.').pop().toLowerCase();
-    return ['mp4', 'webm', 'mov', 'avi', 'mkv', 'm4v', 'wmv'].includes(ext);
+    return !!filename && VIDEO_EXTENSIONS.includes(extensionOf(filename));
 }
 
-/**
- * Check if filename is a previewable file (image or video)
- */
-function isPreviewableFile(filename) {
-    if (!filename || filename === '(none)') return false;
-    const ext = filename.split('.').pop().toLowerCase();
-    const imageExtensions = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'];
-    const videoExtensions = ['mp4', 'webm', 'mov', 'avi', 'mkv', 'm4v', 'wmv'];
-    return imageExtensions.includes(ext) || videoExtensions.includes(ext);
+const NODE_TYPES = ["PromptExtractor", "RecipeExtractor"];
+const MIN_WIDTH = 320;
+const STAGE_MIN_HEIGHT = 200;
+const FRAME_PANEL_HEIGHT = ROW_HEIGHT + 6 + ROW_HEIGHT;
+const PREVIEW_FRAME_SIZE = 512;
+
+const GUIDE = [
+    "Pick an image, video or workflow .json with the Source list, ‹ › (or ←/→ while hovering), Browse, or drop a file on the node.",
+    "Info shows what the file's workflow holds; it lights when one was found.",
+    "Videos: play, drag the rail or set the frame the node outputs.",
+    "With a video connected, the node reads that video instead.",
+];
+
+const imageValue = (node) => stripAnnotation(findWidget(node, "image")?.value ?? "(none)");
+const sourceFolder = (node) => findWidget(node, "source_folder")?.value || "input";
+const videoLinked = (node) => (node.inputs || []).some((input) => input?.name === "video" && input.link != null);
+const hasFile = (node) => { const value = imageValue(node); return !!value && value !== "(none)"; };
+
+// ---------------------------------------------------------------- the file list
+
+// The Source list holds the browsed folder's files, else the source folder's.
+async function refreshFileList(node, preferred = imageValue(node)) {
+    const widget = findWidget(node, "image");
+    if (!widget) return;
+    let files = null;
+    const browsePath = node.properties?._browsePath;
+    try {
+        if (browsePath) {
+            const roots = await getMediaRoots();
+            const response = await api.fetchApi(`/prompt-extractor/path-browser/list?path=${encodeURIComponent(browsePath)}&kind=media`);
+            if (response.ok) {
+                const data = await response.json();
+                files = [];
+                for (const entry of Array.isArray(data?.files) ? data.files : []) {
+                    const absPath = typeof entry === "string" ? entry : entry?.path;
+                    if (!absPath) continue;
+                    const value = classifySelection(absPath, roots)?.value || String(absPath);
+                    if (!files.includes(value)) files.push(value);
+                }
+            }
+        }
+        if (!files) {
+            const response = await api.fetchApi(`/prompt-extractor/list-files?source=${encodeURIComponent(sourceFolder(node))}`);
+            if (!response.ok) return;
+            const data = await response.json();
+            files = Array.isArray(data?.files) ? data.files : [];
+        }
+    } catch (error) {
+        console.warn("[PromptExtractor] Could not list files:", error);
+        return;
+    }
+    // A file picked elsewhere (an absolute path) stays listed.
+    const keep = preferred && preferred !== "(none)" && !files.includes(preferred) ? [preferred] : [];
+    widget.options.values = ["(none)", ...keep, ...files];
+    node._pe.card.refresh();
+}
+
+function pickFile(node, value) {
+    node._pe.card.setWidget("image", value);
+}
+
+function stepFile(node, delta) {
+    if (videoLinked(node)) return false;
+    const values = comboValues(findWidget(node, "image")).map(stripAnnotation).filter((value) => value && value !== "(none)");
+    if (values.length < 1) return false;
+    const index = values.indexOf(imageValue(node));
+    const next = index < 0 ? (delta > 0 ? 0 : values.length - 1) : (index + delta + values.length) % values.length;
+    if (values[next] === imageValue(node)) return false;
+    pickFile(node, values[next]);
+    return true;
+}
+
+async function browse(node) {
+    if (videoLinked(node)) return;
+    const roots = await getMediaRoots();
+    const source = sourceFolder(node);
+    const current = imageValue(node);
+    let selectedAbsPath = "";
+    if (current && current !== "(none)") {
+        if (isAbsolutePath(current)) selectedAbsPath = current;
+        else {
+            const root = source === "output" ? roots.output : roots.input;
+            if (root) selectedAbsPath = `${String(root).replace(/[\\/]+$/, "")}/${String(current).replace(/^[\\/]+/, "")}`;
+        }
+    }
+    if (!selectedAbsPath) selectedAbsPath = node.properties?._browseSelectedAbsPath || "";
+    const initialPath = node.properties?._browsePath || (source === "output" ? roots.output : roots.input);
+    await createFileBrowserModal(current, (selected, meta) => {
+        node.properties ??= {};
+        if (meta?.absPath) {
+            node.properties._browsePath = meta.dir || "";
+            node.properties._browseSelectedAbsPath = meta.absPath;
+            const picked = classifySelection(meta.absPath, meta.roots);
+            if (picked.sourceFolder) findWidget(node, "source_folder").value = picked.sourceFolder;
+            refreshFileList(node, picked.value).then(() => pickFile(node, picked.value));
+        } else {
+            node.properties._browseSelectedAbsPath = "";
+            refreshFileList(node, selected).then(() => pickFile(node, selected));
+        }
+    }, source, { navKind: "all", allowedTypes: ["image", "video", "json"], initialPath, selectedAbsPath });
 }
 
 // --- Arrow-key media navigation (Left/Right steps files while hovering a node) ---
 let _peHoveredNode = null;
 let _peKeyListenerInstalled = false;
 
-function isPromptExtractorNodeInGraph(node) {
-    if (!node || !app.graph?._nodes) return false;
-    return app.graph._nodes.includes(node);
-}
-
-function getActivePromptExtractorNode() {
-    // Hover-only: only react when the cursor is actually over a live node.
-    if (_peHoveredNode && !_peHoveredNode.flags?.collapsed && isPromptExtractorNodeInGraph(_peHoveredNode)) {
-        return _peHoveredNode;
-    }
-    if (_peHoveredNode && !isPromptExtractorNodeInGraph(_peHoveredNode)) {
-        _peHoveredNode = null;
-    }
-    return null;
-}
-
-function isTypingTarget(target) {
-    if (!target) return false;
-    const tag = String(target.tagName || "").toUpperCase();
-    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !!target.isContentEditable;
-}
-
 function installArrowKeyNavigation() {
     if (_peKeyListenerInstalled) return;
     _peKeyListenerInstalled = true;
-
     window.addEventListener("keydown", (event) => {
-        if (event.defaultPrevented) return;
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        if (event.defaultPrevented || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
         if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
-        if (isTypingTarget(event.target)) return;
-
-        const node = getActivePromptExtractorNode();
-        if (!node || typeof node._stepImageByDelta !== "function") return;
-
-        const dir = event.key === "ArrowRight" ? 1 : -1;
-        if (!node._stepImageByDelta(dir)) return;
+        const tag = String(event.target?.tagName || "").toUpperCase();
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable) return;
+        const node = _peHoveredNode;
+        if (!node?.graph || node.flags?.collapsed) return;
+        if (!stepFile(node, event.key === "ArrowRight" ? 1 : -1)) return;
         event.preventDefault();
         event.stopPropagation();
     }, true);
 }
 
-app.registerExtension({
-    name: "PromptExtractor",
-
-    async setup() {
-        // Listen for frame extraction requests from Python backend
-        api.addEventListener("prompt-extractor-extract-frame", async (event) => {
-            const { filename, frame_position } = event.detail;
-            console.log(`[PromptExtractor] Received extraction request for ${filename} at position ${frame_position}`);
-            
-            // Find the node with this filename
-            if (app.graph && app.graph._nodes) {
-                for (const node of app.graph._nodes) {
-                    if (node.type === "PromptExtractor" || node.type === "RecipeExtractor") {
-                        const imageWidget = node.widgets?.find(w => w.name === "image");
-                        const frameWidget = node.widgets?.find(w => w.name === "frame_position");
-                        
-                        if (imageWidget && imageWidget.value === filename) {
-                            // Update frame position if provided
-                            if (frameWidget && frame_position !== undefined) {
-                                frameWidget.value = frame_position;
-                            }
-                            
-                            // Trigger extraction
-                            await loadAndDisplayImage(node, filename);
-                            console.log(`[PromptExtractor] Extracted and cached frame for ${filename}`);
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-    },
-
-    async beforeRegisterNodeDef(nodeType, nodeData, app) {
-        if (nodeData.name === "PromptExtractor" || nodeData.name === "RecipeExtractor") {
-            const onNodeCreated = nodeType.prototype.onNodeCreated;
-
-            nodeType.prototype.onNodeCreated = function () {
-                const result = onNodeCreated?.apply(this, arguments);
-
-                const node = this;
-
-                // Track workflow metadata status for indicator
-                node.hasWorkflow = false;
-                // Track the currently loaded image filename and frame position to prevent unnecessary reloads
-                node._loadedImageFilename = null;
-                node._loadedFramePosition = null;
-                // Track source folder for URL type
-                node._sourceFolder = 'input';
-                node._imagePickerMap = { "(none)": "(none)" };
-                // Find the frame_position widget (slider) early so we can reference it
-                const framePositionWidget = this.widgets?.find(w => w.name === "frame_position");
-                let imagePickerWidget = null;
-                let updateImagePickerOptions = () => {};
-                let refreshImageOptionsForSource = async () => {};
-                let refreshImageOptionsForBrowsePath = async () => false;
-
-                // Find the source_folder widget
-                const sourceFolderWidget = this.widgets?.find(w => w.name === "source_folder");
-                if (sourceFolderWidget) {
-                    node._sourceFolder = sourceFolderWidget.value || 'input';
-                    hideWidget(sourceFolderWidget);
-                    const origSourceFolderCb = sourceFolderWidget.callback;
-                    sourceFolderWidget.callback = async function(value) {
-                        if (origSourceFolderCb) origSourceFolderCb.apply(this, arguments);
-                        node._sourceFolder = value || 'input';
-                        // Refresh file list for the new source folder.
-                        // Keep current selection (including absolute paths) if still valid.
-                        try {
-                            const listResponse = await api.fetchApi(`/prompt-extractor/list-files?source=${encodeURIComponent(value)}`);
-                            if (listResponse.ok) {
-                                const result = await listResponse.json();
-                                if (imageWidget) {
-                                    const files = Array.isArray(result.files) ? result.files : [];
-                                    imageWidget.options.values = ["(none)", ...files];
-
-                                    if (imagePickerWidget) {
-                                        const labels = ["(none)"];
-                                        const map = { "(none)": "(none)" };
-                                        const usedLabels = new Set(["(none)"]);
-                                        for (const fullValue of files) {
-                                            const base = basenameForDisplay(fullValue) || fullValue;
-                                            let label = base;
-                                            let idx = 2;
-                                            while (usedLabels.has(label)) {
-                                                label = `${base} (${idx++})`;
-                                            }
-                                            usedLabels.add(label);
-                                            labels.push(label);
-                                            map[label] = fullValue;
-                                        }
-                                        node._imagePickerMap = map;
-                                        imagePickerWidget.options.values = labels;
-                                    }
-
-                                    const currentValue = imageWidget.value;
-                                    const keepValue = isAbsolutePath(currentValue) || files.includes(currentValue);
-                                    if (keepValue && currentValue && currentValue !== "(none)") {
-                                        if (!imageWidget.options.values.includes(currentValue)) {
-                                            imageWidget.options.values = [...imageWidget.options.values, currentValue];
-                                        }
-                                        imageWidget.value = currentValue;
-                                    } else {
-                                        imageWidget.value = "(none)";
-                                        if (imageWidget.callback) imageWidget.callback("(none)");
-                                    }
-                                }
-                            }
-                        } catch (err) {
-                            console.warn('[PromptExtractor] Could not fetch file list for source folder:', err);
-                        }
-                        node.setDirtyCanvas(true);
-                    };
-                }
-
-                // Find the image widget (combo dropdown)
-                const imageWidget = this.widgets?.find(w => w.name === "image");
-                if (imageWidget) {
-                    updateImagePickerOptions = (values, preferredValue = null) => {
-                        if (!imagePickerWidget) return;
-
-                        const labels = ["(none)"];
-                        const map = { "(none)": "(none)" };
-                        const usedLabels = new Set(["(none)"]);
-
-                        for (const fullValue of values || []) {
-                            const base = basenameForDisplay(fullValue) || fullValue;
-                            let label = base;
-                            let idx = 2;
-                            while (usedLabels.has(label)) {
-                                label = `${base} (${idx++})`;
-                            }
-                            usedLabels.add(label);
-                            labels.push(label);
-                            map[label] = fullValue;
-                        }
-
-                        node._imagePickerMap = map;
-                        imagePickerWidget.options.values = labels;
-
-                        const desired = stripAnnotation(preferredValue != null ? preferredValue : imageWidget?.value);
-                        if (desired && desired !== "(none)") {
-                            const label = Object.keys(map).find((k) => map[k] === desired);
-                            imagePickerWidget.value = label || "(none)";
-                        } else {
-                            imagePickerWidget.value = "(none)";
-                        }
-                    };
-
-                    refreshImageOptionsForSource = async (source, options = {}) => {
-                        const { resetSelection = false, preferredValue = null } = options;
-                        try {
-                            const listResponse = await api.fetchApi(`/prompt-extractor/list-files?source=${encodeURIComponent(source || 'input')}`);
-                            if (!listResponse.ok) return;
-
-                            const result = await listResponse.json();
-                            const files = Array.isArray(result?.files) ? result.files : [];
-                            imageWidget.options.values = ["(none)", ...files];
-                            updateImagePickerOptions(files, preferredValue);
-
-                            if (resetSelection) {
-                                if (imageWidget.value !== "(none)") {
-                                    imageWidget.value = "(none)";
-                                    if (imageWidget.callback) imageWidget.callback("(none)");
-                                }
-                                return;
-                            }
-
-                            const desiredRaw = preferredValue != null ? preferredValue : imageWidget.value;
-                            const desired = stripAnnotation(desiredRaw);
-                            if (desired && desired !== "(none)") {
-                                if (!imageWidget.options.values.includes(desired)) {
-                                    imageWidget.options.values = ["(none)", desired, ...files.filter((f) => f !== desired)];
-                                }
-                                imageWidget.value = desired;
-                            }
-                        } catch (err) {
-                            console.warn('[PromptExtractor] Could not fetch file list:', err);
-                        }
-                    };
-
-                    refreshImageOptionsForBrowsePath = async (browsePath, preferredValue = null) => {
-                        if (!browsePath) return false;
-                        try {
-                            const roots = await getMediaRoots();
-                            const resp = await api.fetchApi(
-                                `/prompt-extractor/path-browser/list?path=${encodeURIComponent(browsePath)}&kind=media`
-                            );
-                            if (!resp.ok) return false;
-
-                            const data = await resp.json();
-                            const files = Array.isArray(data?.files) ? data.files : [];
-                            const mapped = [];
-                            const seen = new Set();
-
-                            for (const f of files) {
-                                const absPath = typeof f === "string" ? f : f?.path;
-                                if (!absPath) continue;
-                                const cls = classifySelection(absPath, roots);
-                                const value = cls?.value || String(absPath);
-                                if (!seen.has(value)) {
-                                    seen.add(value);
-                                    mapped.push(value);
-                                }
-                            }
-
-                            const desiredRaw = preferredValue != null ? preferredValue : imageWidget.value;
-                            const desired = stripAnnotation(desiredRaw);
-                            imageWidget.options.values = ["(none)", ...mapped];
-                            updateImagePickerOptions(mapped, desired);
-                            if (desired && desired !== "(none)") imageWidget.value = desired;
-                            return true;
-                        } catch (err) {
-                            console.warn('[PromptExtractor] Could not refresh options for browse path:', err);
-                            return false;
-                        }
-                    };
-
-                    // Track the last known value to detect changes
-                    let lastImageValue = imageWidget.value;
-                    let extractionInProgress = false;
-
-                    hideWidget(imageWidget);
-                    
-                    // Store original callback
-                    const originalCallback = imageWidget.callback;
-
-                    // Override callback to load and display image
-                    imageWidget.callback = function(value) {
-                        if (originalCallback) {
-                            originalCallback.apply(this, arguments);
-                        }
-
-                        // Reset metadata cache when selecting a new file
-                        node._metadataCached = false;
-
-                        // Reset frame position to 0 when selecting a new video
-                        if (value && framePositionWidget) {
-                            const ext = value.split('.').pop().toLowerCase();
-                            const videoExtensions = ['mp4', 'webm', 'mov', 'avi'];
-                            if (videoExtensions.includes(ext)) {
-                                framePositionWidget.value = 0;
-                            }
-                        }
-
-                        // Load and display the image/video (handles all display logic)
-                        loadAndDisplayImage(node, value);
-                    };
-
-                    const setImageFilename = (value) => {
-                        if (!imageWidget) return;
-                        if (!imageWidget.options) imageWidget.options = {};
-                        const values = imageWidget.options.values;
-                        if (Array.isArray(values)) {
-                            if (value && !values.includes(value)) {
-                                imageWidget.options.values = [...values, value];
-                            }
-                        } else if (values && typeof values === "object") {
-                            const existingValues = Object.values(values);
-                            if (value && !existingValues.includes(value)) {
-                                const base = basenameForDisplay(value) || value;
-                                let label = base;
-                                let n = 2;
-                                while (Object.prototype.hasOwnProperty.call(values, label)) {
-                                    label = `${base} (${n++})`;
-                                }
-                                imageWidget.options.values = { ...values, [label]: value };
-                            }
-                        } else {
-                            imageWidget.options.values = ["(none)"];
-                            if (value && value !== "(none)") {
-                                imageWidget.options.values.push(value);
-                            }
-                        }
-
-                        imageWidget.value = value;
-                        if (imageWidget.callback) imageWidget.callback(value);
-
-                        const map = node._imagePickerMap || { "(none)": "(none)" };
-                        const currentLabel = Object.keys(map).find((k) => map[k] === value);
-                        if (imagePickerWidget) {
-                            imagePickerWidget.value = currentLabel || "(none)";
-                        }
-                        node.setDirtyCanvas(true);
-                    };
-
-                    // Build the flat list of selectable file values (same order as
-                    // the picker combo) for arrow-key stepping.
-                    const listImageValues = () => {
-                        const out = [];
-                        const seen = new Set();
-
-                        const add = (v) => {
-                            if (typeof v !== "string") return;
-                            const value = stripAnnotation(v);
-                            if (!value || value === "(none)" || seen.has(value)) return;
-                            seen.add(value);
-                            out.push(value);
-                        };
-
-                        const map = node._imagePickerMap;
-                        if (map && typeof map === "object") {
-                            for (const value of Object.values(map)) {
-                                add(value);
-                            }
-                            if (out.length > 0) return out;
-                        }
-
-                        const values = imageWidget.options.values;
-                        if (Array.isArray(values)) {
-                            for (const value of values) add(value);
-                        } else if (values && typeof values === "object") {
-                            for (const value of Object.values(values)) add(value);
-                        }
-
-                        return out;
-                    };
-
-                    node._stepImageByDelta = (delta) => {
-                        if (!imageWidget) return false;
-
-                        // When the video input is connected the picker UI is hidden,
-                        // so stepping files is not meaningful.
-                        const videoInput = (node.inputs || []).find(i => i?.name === "video");
-                        if (videoInput && videoInput.link != null) return false;
-
-                        const values = listImageValues();
-                        if (values.length <= 1) return false;
-
-                        const dir = delta >= 0 ? 1 : -1;
-                        const current = stripAnnotation(imageWidget.value);
-                        const currentIndex = values.indexOf(current);
-
-                        let nextIndex;
-                        if (currentIndex < 0) {
-                            nextIndex = dir > 0 ? 0 : values.length - 1;
-                        } else {
-                            nextIndex = (currentIndex + dir + values.length) % values.length;
-                        }
-
-                        setImageFilename(values[nextIndex]);
-                        return true;
-                    };
-                    
-                    // Watch for value changes to update metadata indicator
-                    const originalOnDrawForeground = node.onDrawForeground;
-                    node.onDrawForeground = function(ctx) {
-                        if (originalOnDrawForeground) {
-                            originalOnDrawForeground.call(this, ctx);
-                        }
-                        
-                        // Check if image value changed and not already extracting
-                        if (imageWidget.value !== lastImageValue && !extractionInProgress) {
-                            extractionInProgress = true;
-                            lastImageValue = imageWidget.value;
-                            extractAndUpdateMetadata(node, imageWidget.value).finally(() => {
-                                extractionInProgress = false;
-                            });
-                        }
-                    };
-                    
-                    // Add custom "Browse Files" button AFTER the image widget
-                    const imageWidgetIndex = this.widgets.indexOf(imageWidget);
-
-                    imagePickerWidget = this.addWidget(
-                        "combo",
-                        "file",
-                        "(none)",
-                        (label) => {
-                            const selected = node._imagePickerMap?.[label] || "(none)";
-                            setImageFilename(selected);
-                        },
-                        { values: ["(none)"] }
-                    );
-                    imagePickerWidget.serialize = false;
-
-                    const pickerIndex = this.widgets.indexOf(imagePickerWidget);
-                    if (pickerIndex >= 0) {
-                        this.widgets.splice(pickerIndex, 1);
-                        this.widgets.splice(imageWidgetIndex + 1, 0, imagePickerWidget);
-                    }
-
-                    const browseButton = {
-                        type: "button",
-                        name: "Browse Files",
-                        value: null,
-                        callback: async () => {
-                            const roots = await getMediaRoots();
-                            const currentFile = imageWidget.value === "(none)" ? null : imageWidget.value;
-                            let initialPath = node.properties?._browsePath || "";
-                            if (!initialPath) {
-                                const sf = node.widgets?.find(w => w.name === "source_folder")?.value || "input";
-                                initialPath = sf === "output" ? roots.output : roots.input;
-                            }
-                            const sf = node.widgets?.find(w => w.name === "source_folder")?.value || "input";
-                            const currentSelection = stripAnnotation(imageWidget.value);
-                            let selectedAbsPath = "";
-                            if (currentSelection && currentSelection !== "(none)") {
-                                if (isAbsolutePath(currentSelection)) {
-                                    selectedAbsPath = currentSelection;
-                                } else {
-                                    const root = sf === "output" ? roots.output : roots.input;
-                                    if (root) {
-                                        const rootNorm = String(root).replace(/[\\/]+$/, "");
-                                        const relNorm = String(currentSelection).replace(/^[\\/]+/, "");
-                                        selectedAbsPath = `${rootNorm}/${relNorm}`;
-                                    }
-                                }
-                            }
-                            if (!selectedAbsPath && node.properties?._browseSelectedAbsPath) {
-                                selectedAbsPath = node.properties._browseSelectedAbsPath;
-                            }
-                            
-                            // Open file browser modal
-                            await createFileBrowserModal(currentSelection, (selected, meta) => {
-                                if (!node.properties) node.properties = {};
-
-                                if (meta && meta.absPath) {
-                                    node.properties._browsePath = meta.dir || "";
-                                    node.properties._browseSelectedAbsPath = meta.absPath;
-                                    const cls = classifySelection(meta.absPath, meta.roots);
-                                    const sfW = node.widgets?.find(w => w.name === "source_folder");
-                                    if (cls.sourceFolder && sfW) {
-                                        sfW.value = cls.sourceFolder;
-                                        node._sourceFolder = cls.sourceFolder;
-                                    }
-                                    setImageFilename(cls.value);
-                                    refreshImageOptionsForBrowsePath(meta.dir, cls.value);
-                                } else {
-                                    node.properties._browseSelectedAbsPath = "";
-                                    setImageFilename(selected);
-                                    if (node.properties?._browsePath) {
-                                        refreshImageOptionsForBrowsePath(node.properties._browsePath, selected);
-                                    }
-                                }
-                                
-                                // Mark node as needing update
-                                node.setDirtyCanvas(true);
-                            }, sf, {
-                                navKind: "all",
-                                allowedTypes: ["image", "video", "json"],
-                                initialPath,
-                                selectedAbsPath,
-                            });
-                        },
-                        serialize: false // Don't save button state
-                    };
-                    
-                    // Insert button right after the image widget
-                    this.widgets.splice(imageWidgetIndex + 2, 0, browseButton);
-                    Object.defineProperty(browseButton, "node", { value: node });
-                    node._browseFilesButton = browseButton;
-
-                    // Track if current file is a video for UI behavior
-                    node._isVideoFile = false;
-
-                    // Function to update video-specific UI visibility
-                    const updateVideoUIVisibility = () => {
-                        const isVideo = isVideoFile(imageWidget.value);
-                        node._isVideoFile = isVideo;
-                        
-                        // Show/hide frame_position widget based on file type
-                        if (framePositionWidget) {
-                            framePositionWidget.hidden = !isVideo;
-                        }
-                        
-                        node.setDirtyCanvas(true);
-                    };
-
-                    // Wrap the image widget callback to also update visibility
-                    const wrappedCallback = imageWidget.callback;
-                    imageWidget.callback = function(value) {
-                        if (wrappedCallback) {
-                            wrappedCallback.apply(this, arguments);
-                        }
-                        updateVideoUIVisibility();
-                    };
-
-                    // Initial visibility check
-                    setTimeout(updateVideoUIVisibility, 100);
-                }
-
-                // Configure frame_position widget behavior
-                if (framePositionWidget) {
-                    // Ensure the widget is serialized (saved in workflows)
-                    framePositionWidget.serialize = true;
-                    
-                    // Initially hide frame_position (will be shown if video is loaded)
-                    framePositionWidget.hidden = true;
-                    
-                    // Store original callback
-                    const originalFrameCallback = framePositionWidget.callback;
-                    
-                    // Debounce timer to prevent excessive frame extraction during slider drag
-                    let frameUpdateTimer = null;
-
-                    // Override callback to reload video frame when position changes
-                    framePositionWidget.callback = function(value) {
-                        if (originalFrameCallback) {
-                            originalFrameCallback.apply(this, arguments);
-                        }
-
-                        // Clear any pending frame update
-                        if (frameUpdateTimer) {
-                            clearTimeout(frameUpdateTimer);
-                        }
-
-                        // Debounce: only extract frame after user stops moving slider for 300ms
-                        frameUpdateTimer = setTimeout(() => {
-                            // If a video is currently loaded, reload it with new frame position
-                            if (imageWidget && imageWidget.value) {
-                                const filename = imageWidget.value;
-                                const ext = filename.split('.').pop().toLowerCase();
-                                const videoExtensions = ['mp4', 'webm', 'mov', 'avi'];
-                                
-                                if (videoExtensions.includes(ext)) {
-                                    loadVideoFrame(node, filename);
-                                }
-                            }
-                        }, 300);
-                    };
-                }
-
-                // Hook into workflow restoration to load preview for restored values
-                const onConfigure = node.onConfigure;
-                node.onConfigure = function(info) {
-                    const result = onConfigure ? onConfigure.apply(this, arguments) : undefined;
-
-                    // ── Migration: remove stale inputs/outputs from old workflows ──
-                    const isWorkflowExtractor = this.type === "RecipeExtractor";
-                    const VALID_INPUTS = isWorkflowExtractor
-                        ? new Set([])
-                        : new Set(["lora_stack_a", "lora_stack_b", "video"]);
-                    if (this.inputs) {
-                        for (let i = this.inputs.length - 1; i >= 0; i--) {
-                            if (!VALID_INPUTS.has(this.inputs[i].name)) {
-                                this.removeInput(i);
-                            }
-                        }
-                    }
-                    const VALID_OUTPUTS = isWorkflowExtractor
-                        ? [
-                            { name: "image",           type: "IMAGE" },
-                            { name: "manager_data",    type: "MANAGER_DATA" },
-                        ]
-                        : [
-                            { name: "positive_prompt", type: "STRING" },
-                            { name: "negative_prompt", type: "STRING" },
-                            { name: "lora_stack_a",    type: "LORA_STACK" },
-                            { name: "lora_stack_b",    type: "LORA_STACK" },
-                            { name: "image",           type: "IMAGE" },
-                        ];
-                    if (this.outputs) {
-                        const namesMatch = this.outputs.length === VALID_OUTPUTS.length &&
-                            VALID_OUTPUTS.every((v, i) => this.outputs[i]?.name === v.name && this.outputs[i]?.type === v.type);
-                        if (!namesMatch) {
-                            // Preserve existing links by output name (recipe_data was renamed manager_data)
-                            const legacyNames = { recipe_data: "manager_data" };
-                            const savedByIndex = this.outputs.map(o => o.links ? [...o.links] : null);
-                            const savedLinks = new Map(this.outputs.map((o, i) => [legacyNames[o.name] || o.name, savedByIndex[i]]));
-                            this.outputs.length = 0;
-                            for (let i = 0; i < VALID_OUTPUTS.length; i++) {
-                                this.addOutput(VALID_OUTPUTS[i].name, VALID_OUTPUTS[i].type);
-                                const links = savedLinks.has(VALID_OUTPUTS[i].name) || isWorkflowExtractor
-                                    ? savedLinks.get(VALID_OUTPUTS[i].name)
-                                    : savedByIndex[i];
-                                if (!links) continue;
-                                this.outputs[i].links = links;
-                                for (const linkId of links) {
-                                    const link = this.graph?.links?.[linkId];
-                                    if (link) {
-                                        link.origin_slot = i;
-                                        link.type = VALID_OUTPUTS[i].type;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Restore source_folder from widget value
-                    const sfWidget = this.widgets?.find(w => w.name === "source_folder");
-                    if (sfWidget) {
-                        node._sourceFolder = sfWidget.value || 'input';
-                    }
-
-                    // Refresh source list and keep current value, including absolute paths.
-                    if (imageWidget) {
-                        if (node.properties?._browsePath) {
-                            refreshImageOptionsForBrowsePath(node.properties._browsePath, imageWidget?.value);
-                        } else {
-                            refreshImageOptionsForSource(node._sourceFolder, { preferredValue: imageWidget?.value });
-                        }
-                    }
-
-                    // Restore frame_position if it exists in the workflow data
-                    if (info && info.widgets_values && framePositionWidget) {
-                        // Find the frame_position widget's index
-                        const frameWidgetIndex = this.widgets.findIndex(w => w.name === "frame_position");
-                        if (frameWidgetIndex >= 0 && info.widgets_values[frameWidgetIndex] !== undefined) {
-                            framePositionWidget.value = info.widgets_values[frameWidgetIndex];
-                        }
-                    }
-
-                    // After workflow is configured, load the preview if a file is selected
-                    // Only reload if we're not already displaying this exact image/video frame (prevents refresh on queue)
-                    if (imageWidget && imageWidget.value && imageWidget.value !== "(none)") {
-                        const isVideo = isVideoFile(imageWidget.value);
-                        const currentFramePos = framePositionWidget ? framePositionWidget.value : 0.0;
-                        
-                        // Check if we already have this exact image/frame loaded
-                        // Also verify the actual image src matches (prevents stale images when switching tabs)
-                        const expectedFilename = encodeURIComponent(imageWidget.value);
-                        const hasCorrectImage = node.imgs && node.imgs[0] && 
-                            node.imgs[0].src && node.imgs[0].src.includes(expectedFilename);
-                        
-                        const alreadyLoaded = node._loadedImageFilename === imageWidget.value &&
-                            (!isVideo || node._loadedFramePosition === currentFramePos) &&
-                            hasCorrectImage;
-                        
-                        if (!alreadyLoaded) {
-                            loadAndDisplayImage(node, imageWidget.value);
-                        }
-                    }
-
-                    return result;
-                };
-
-                // Load initial image if widget has a value on creation
-                if (imageWidget) {
-                    // Use setTimeout to ensure node is fully initialized
-                    setTimeout(() => {
-                        if (imageWidget.value && imageWidget.value !== "(none)") {
-                            // Only load if not already loaded
-                            if (node._loadedImageFilename !== imageWidget.value) {
-                                loadAndDisplayImage(node, imageWidget.value);
-                            }
-                        } else {
-                            // Show placeholder for (none) or empty
-                            showPlaceholder(node);
-                        }
-                    }, 10);
-                }
-
-                // Add drag-and-drop support for file uploads
-                node.onDragOver = function(e) {
-                    if (e.dataTransfer && e.dataTransfer.items) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        return true; // Allow drop
-                    }
-                    return false;
-                };
-
-                node.onDragDrop = async function(e) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    
-                    if (!e.dataTransfer || !e.dataTransfer.files || e.dataTransfer.files.length === 0) {
-                        return false;
-                    }
-
-                    const file = e.dataTransfer.files[0];
-                    const filename = file.name;
-                    const ext = filename.split('.').pop().toLowerCase();
-                    const supportedExtensions = ['png', 'jpg', 'jpeg', 'webp', 'json', 'mp4', 'webm', 'mov', 'avi'];
-
-                    if (!supportedExtensions.includes(ext)) {
-                        console.warn(`[PromptExtractor] Unsupported file type: ${ext}`);
-                        return false;
-                    }
-
-                    // Upload file to input directory
-                    const formData = new FormData();
-                    formData.append('image', file);
-                    formData.append('subfolder', '');
-                    formData.append('type', 'input');
-
-                    try {
-                        const response = await api.fetchApi('/upload/image', {
-                            method: 'POST',
-                            body: formData
-                        });
-
-                        if (response.ok) {
-                            const data = await response.json();
-                            const uploadedFilename = data.name;
-
-                            // Update widget with new file
-                            if (imageWidget) {
-                                // Fetch updated file list from server
-                                try {
-                                    const sourceFolder = node._sourceFolder || 'input';
-                                    const listResponse = await api.fetchApi(`/prompt-extractor/list-files?source=${encodeURIComponent(sourceFolder)}`);
-                                    if (listResponse.ok) {
-                                        const result = await listResponse.json();
-                                        if (result.files && result.files.length > 0) {
-                                            // Update widget options with fresh file list
-                                            imageWidget.options.values = result.files;
-                                        }
-                                    }
-                                } catch (err) {
-                                    console.warn('[PromptExtractor] Could not fetch file list:', err);
-                                }
-                                
-                                // Set the value and trigger callback
-                                imageWidget.value = uploadedFilename;
-                                
-                                // Trigger the original callback to load and display
-                                if (imageWidget.callback) {
-                                    imageWidget.callback(uploadedFilename);
-                                }
-                            }
-
-                            console.log(`[PromptExtractor] Uploaded file: ${uploadedFilename}`);
-                        } else {
-                            console.error('[PromptExtractor] Upload failed:', response.status);
-                        }
-                    } catch (error) {
-                        console.error('[PromptExtractor] Error uploading file:', error);
-                    }
-
-                    return true;
-                };
-
-                // Add workflow status indicator light and preview button
-                const onDrawForeground = node.onDrawForeground;
-                node.onDrawForeground = function(ctx) {
-                    const result = onDrawForeground ? onDrawForeground.apply(this, arguments) : undefined;
-
-                    // Draw status indicator if we have an image and node is not minimized
-                    if (node.imgs && node.imgs.length > 0 && !(node.flags && node.flags.collapsed)) {
-                        ctx.save();
-                        const titleHeight = LiteGraph.NODE_TITLE_HEIGHT || 30;
-                        const infoWidth = 30;
-                        const infoHeight = 14;
-                        const infoX = node.size[0] - infoWidth - 8;
-                        const infoY = (titleHeight / 2) - 37;
-                        const cornerRadius = 7;
-
-                        // Draw compact info pill (blue active, gray inactive)
-                        const drawRoundRect = (x, y, w, h, r) => {
-                            ctx.beginPath();
-                            ctx.moveTo(x + r, y);
-                            ctx.lineTo(x + w - r, y);
-                            ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-                            ctx.lineTo(x + w, y + h - r);
-                            ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-                            ctx.lineTo(x + r, y + h);
-                            ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-                            ctx.lineTo(x, y + r);
-                            ctx.quadraticCurveTo(x, y, x + r, y);
-                            ctx.closePath();
-                        };
-
-                        drawRoundRect(infoX, infoY, infoWidth, infoHeight, cornerRadius);
-                        ctx.fillStyle = node.hasWorkflow ? 'rgba(55, 142, 255, 0.92)' : 'rgba(120, 130, 140, 0.35)';
-                        ctx.fill();
-                        ctx.strokeStyle = 'rgba(240, 248, 255, 0.95)';
-                        ctx.lineWidth = 1;
-                        ctx.stroke();
-
-                        ctx.fillStyle = node.hasWorkflow ? '#ffffff' : 'rgba(220, 226, 234, 0.75)';
-                        ctx.font = 'bold 8px sans-serif';
-                        ctx.textAlign = 'center';
-                        ctx.textBaseline = 'middle';
-                        ctx.fillText('info', infoX + (infoWidth / 2), infoY + (infoHeight / 2) + 0.5);
-
-                        node._workflowInfoBounds = {
-                            x: infoX,
-                            y: infoY,
-                            width: infoWidth,
-                            height: infoHeight,
-                        };
-
-                        // Draw preview play icon (simple triangle) left of workflow indicator - only for images/videos
-                        const imageWidget = node.widgets?.find(w => w.name === "image");
-                        const currentFile = imageWidget?.value;
-                        
-                        if (isPreviewableFile(currentFile)) {
-                            const playX = infoX - 14;
-                            const playY = infoY + (infoHeight / 2);
-                            const triSize = 7;
-                            
-                            ctx.beginPath();
-                            ctx.moveTo(playX - triSize, playY - triSize);
-                            ctx.lineTo(playX - triSize, playY + triSize);
-                            ctx.lineTo(playX + triSize, playY);
-                            ctx.closePath();
-                            ctx.fillStyle = node._hoverPreviewIcon ? '#ffffff' : 'rgba(255, 255, 255, 0.7)';
-                            ctx.fill();
-                            
-                            // Store play icon bounds for click detection
-                            node._previewIconBounds = {
-                                x: playX - triSize - 3,
-                                y: playY - triSize - 3,
-                                width: triSize * 2 + 6,
-                                height: triSize * 2 + 6
-                            };
-                        } else {
-                            node._previewIconBounds = null;
-                        }
-                        ctx.restore();
-                    } else {
-                        node._workflowInfoBounds = null;
-                        node._previewIconBounds = null;
-                    }
-
-                    return result;
-                };
-
-                // Add tooltip on hover
-                const onMouseMove = node.onMouseMove;
-                node.onMouseMove = function(e, localPos, canvas) {
-                    const result = onMouseMove ? onMouseMove.apply(this, arguments) : undefined;
-
-                    const infoBounds = node._workflowInfoBounds;
-                    if (infoBounds &&
-                        localPos[0] >= infoBounds.x && localPos[0] <= infoBounds.x + infoBounds.width &&
-                        localPos[1] >= infoBounds.y && localPos[1] <= infoBounds.y + infoBounds.height) {
-                        canvas.canvas.title = node.hasWorkflow ?
-                            'Workflow metadata found (info available)' :
-                            'No workflow metadata';
-                        canvas.canvas.style.cursor = node.hasWorkflow ? 'pointer' : '';
-                        node._hoverPreviewIcon = false;
-                    } else if (node._previewIconBounds) {
-                        // Check if hovering over preview icon
-                        const bounds = node._previewIconBounds;
-                        if (localPos[0] >= bounds.x && localPos[0] <= bounds.x + bounds.width &&
-                            localPos[1] >= bounds.y && localPos[1] <= bounds.y + bounds.height) {
-                            canvas.canvas.style.cursor = 'pointer';
-                            canvas.canvas.title = 'Click to preview';
-                            node._hoverPreviewIcon = true;
-                            node.setDirtyCanvas(true);
-                        } else {
-                            if (node._hoverPreviewIcon) {
-                                node._hoverPreviewIcon = false;
-                                node.setDirtyCanvas(true);
-                            }
-                            canvas.canvas.style.cursor = '';
-                        }
-                    } else if (isPosOverPreview(localPos)) {
-                        canvas.canvas.style.cursor = 'pointer';
-                        canvas.canvas.title = 'Click to browse files';
-                    } else {
-                        canvas.canvas.style.cursor = '';
-                    }
-                    
-                    return result;
-                };
-                
-                // ── Click on the preview thumbnail to open the file browser ──
-                // The preview is drawn by LiteGraph in the node body below all
-                // visible widgets, so hit-test that area on the canvas.
-                const isVideoInputConnected = () =>
-                    (node.inputs || []).some(i => i?.name === "video" && i.link != null);
-
-                const getPreviewBodyTop = () => {
-                    const titleHeight = LiteGraph.NODE_TITLE_HEIGHT || 30;
-                    const widgetHeight = LiteGraph.NODE_WIDGET_HEIGHT || 20;
-                    let bodyTop = titleHeight;
-                    for (const w of node.widgets || []) {
-                        if (w.hidden || !Number.isFinite(w.last_y)) continue;
-                        const size = typeof w.computeSize === "function" ? w.computeSize(node.size?.[0] || 320) : null;
-                        const height = Number(size?.[1]) || widgetHeight;
-                        bodyTop = Math.max(bodyTop, w.last_y + Math.max(1, height));
-                    }
-                    return bodyTop + 6;
-                };
-
-                const isPosOverPreview = (localPos) => {
-                    if (!node.imgs || node.imgs.length === 0) return false;
-                    if (node.flags && node.flags.collapsed) return false;
-                    if (!node._browseFilesButton) return false;
-                    if (isVideoInputConnected()) return false;
-                    const bodyTop = getPreviewBodyTop();
-                    const bodyH = (node.size?.[1] || 0) - bodyTop;
-                    if (bodyH <= 10) return false;
-                    return localPos[0] >= 0 && localPos[0] <= (node.size?.[0] || 0) &&
-                        localPos[1] >= bodyTop && localPos[1] <= bodyTop + bodyH;
-                };
-
-                // Handle click on preview icon
-                const onMouseDown = node.onMouseDown;
-                node.onMouseDown = function(e, localPos, canvas) {
-                    // Check if clicking on preview icon
-                    if (node._workflowInfoBounds) {
-                        const b = node._workflowInfoBounds;
-                        if (localPos[0] >= b.x && localPos[0] <= b.x + b.width &&
-                            localPos[1] >= b.y && localPos[1] <= b.y + b.height) {
-                            if (node.hasWorkflow) {
-                                void showExtractorWorkflowDiscoverySummary(node);
-                                return true;
-                            }
-                            return onMouseDown ? onMouseDown.apply(this, arguments) : undefined;
-                        }
-                    }
-
-                    if (node._previewIconBounds && node.imgs && node.imgs.length > 0) {
-                        const bounds = node._previewIconBounds;
-                        if (localPos[0] >= bounds.x && localPos[0] <= bounds.x + bounds.width &&
-                            localPos[1] >= bounds.y && localPos[1] <= bounds.y + bounds.height) {
-                            // Open preview modal
-                            const imageWidget = node.widgets?.find(w => w.name === "image");
-                            const viewType = node._sourceFolder || 'input';
-                            if (imageWidget && imageWidget.value) {
-                                if (node._isVideoFile) {
-                                    showVideoPreviewModal(imageWidget.value, viewType);
-                                } else {
-                                    showImagePreviewModal(imageWidget.value, viewType);
-                                }
-                            }
-                            return true; // Consume the event
-                        }
-                    }
-
-                    // Left click on the preview thumbnail opens the file browser
-                    // (on mouse up, so node drags don't trigger it).
-                    if (e.button === 0 && isPosOverPreview(localPos)) {
-                        node._previewClickCandidate = { x: localPos[0], y: localPos[1] };
-                    } else {
-                        node._previewClickCandidate = null;
-                    }
-
-                    return onMouseDown ? onMouseDown.apply(this, arguments) : undefined;
-                };
-
-                const origOnMouseUp = node.onMouseUp;
-                node.onMouseUp = function(e, localPos, canvas) {
-                    const candidate = node._previewClickCandidate;
-                    node._previewClickCandidate = null;
-                    if (candidate && e.button === 0 && isPosOverPreview(localPos)) {
-                        const dx = localPos[0] - candidate.x;
-                        const dy = localPos[1] - candidate.y;
-                        // Only treat it as a click if the pointer barely moved
-                        // (a drag to move the node should not open the browser).
-                        if (dx * dx + dy * dy <= 25) {
-                            const browseButton = node._browseFilesButton;
-                            if (browseButton && typeof browseButton.callback === "function") {
-                                Promise.resolve(browseButton.callback()).catch((err) =>
-                                    console.error('[PromptExtractor] Error opening browser from preview:', err)
-                                );
-                            }
-                            return true; // Consume the event
-                        }
-                    }
-                    return origOnMouseUp ? origOnMouseUp.apply(this, arguments) : undefined;
-                };
-
-                // ── Ghost the file-picker UI when a VIDEO input is connected ──
-                // When the optional "video" input is linked, extraction reads the
-                // connected video directly, so the image/source/browse widgets are
-                // irrelevant. We hide them (LiteGraph "ghosting") while connected.
-                const videoInputIndex = () => (node.inputs || []).findIndex(i => i?.name === "video");
-                const isVideoConnected = () => {
-                    const idx = videoInputIndex();
-                    return idx >= 0 && node.inputs[idx]?.link != null;
-                };
-                const updateVideoConnectedUI = () => {
-                    const connected = isVideoConnected();
-                    const targets = [imageWidget, imagePickerWidget, sourceFolderWidget];
-                    // Also hide the browse button (added after imagePickerWidget).
-                    const browseBtn = node.widgets?.find(w => w?.type === "button" && w?.name && String(w.name).toLowerCase().includes("browse"));
-                    if (browseBtn) targets.push(browseBtn);
-                    for (const w of targets) {
-                        if (!w) continue;
-                        if (connected) {
-                            if (!w._peHiddenForVideo) {
-                                w._peHiddenForVideo = true;
-                                w._pePrevHidden = w.hidden;
-                                w._pePrevComputeSize = w.computeSize;
-                            }
-                            w.hidden = true;
-                            w.computeSize = () => [0, -4];
-                            if (w.inputEl) w.inputEl.style.display = "none";
-                        } else if (w._peHiddenForVideo) {
-                            w._peHiddenForVideo = false;
-                            // Restore: source_folder stays hidden (it was always hidden),
-                            // others return to their prior state.
-                            w.hidden = w === sourceFolderWidget ? true : (w._pePrevHidden ?? false);
-                            if (w._pePrevComputeSize) { w.computeSize = w._pePrevComputeSize; delete w._pePrevComputeSize; }
-                            if (w.inputEl && !w.hidden) w.inputEl.style.display = "";
-                        }
-                    }
-                    node.setDirtyCanvas(true, true);
-                    node.setSize(node.computeSize());
-                };
-
-                const origOnConnectionsChange = node.onConnectionsChange;
-                node.onConnectionsChange = function (type, index, connected) {
-                    const r = origOnConnectionsChange?.apply(this, arguments);
-                    updateVideoConnectedUI();
-                    return r;
-                };
-                const origOnConnectInput = node.onConnectInput;
-                node.onConnectInput = function (idx, type) {
-                    const r = origOnConnectInput?.apply(this, arguments);
-                    updateVideoConnectedUI();
-                    return r;
-                };
-                const origOnConfigureVideo = node.onConfigure;
-                node.onConfigure = function (info) {
-                    const r = origOnConfigureVideo?.apply(this, arguments);
-                    updateVideoConnectedUI();
-                    return r;
-                };
-                // Initial state.
-                setTimeout(updateVideoConnectedUI, 100);
-
-                // Install arrow-key file navigation (Left/Right steps media while
-                // hovering this node).
-                installArrowKeyNavigation();
-
-                const origOnMouseEnter = node.onMouseEnter;
-                node.onMouseEnter = function () {
-                    _peHoveredNode = this;
-                    return origOnMouseEnter ? origOnMouseEnter.apply(this, arguments) : undefined;
-                };
-
-                const origOnMouseLeave = node.onMouseLeave;
-                node.onMouseLeave = function () {
-                    if (_peHoveredNode === this) _peHoveredNode = null;
-                    return origOnMouseLeave ? origOnMouseLeave.apply(this, arguments) : undefined;
-                };
-
-                return result;
-            };
-        }
+// ---------------------------------------------------------------- the preview
+
+// Show a picture on the stage; a newer request wins over a slower older one.
+function showPicture(node, src, filename, framePosition = null) {
+    const pe = node._pe;
+    const ticket = ++pe.ticket;
+    const img = new Image();
+    img.onload = () => {
+        if (ticket !== pe.ticket) return;
+        pe.preview = { src, width: img.naturalWidth, height: img.naturalHeight };
+        pe.note = "";
+        node._loadedImageFilename = filename;
+        node._loadedFramePosition = framePosition;
+        pe.card.refresh();
+    };
+    img.onerror = () => {
+        if (ticket === pe.ticket) showNote(node, "Could not show this file");
+    };
+    img.src = src;
+}
+
+function showNote(node, note) {
+    const pe = node._pe;
+    pe.ticket++;
+    pe.preview = null;
+    pe.note = note;
+    node._loadedImageFilename = null;
+    node._loadedFramePosition = null;
+    pe.card.refresh();
+}
+
+// { frames, fps } of a video, or null when the backend cannot read it.
+const videoInfos = new Map();
+function videoInfo(filename, source) {
+    const key = `${source}|${filename}`;
+    if (!videoInfos.has(key)) {
+        const params = new URLSearchParams({ filename, source: resolveMediaSource(filename, source) });
+        videoInfos.set(key, api.fetchApi(`/prompt-extractor/video-info?${params}`)
+            .then((response) => (response.ok ? response.json() : null))
+            .then((info) => (info?.frames > 0 ? { frames: info.frames, fps: info.fps } : null))
+            .catch(() => null));
     }
-});
+    return videoInfos.get(key);
+}
+
+function frameUrl(filename, position, source, size = 0) {
+    const params = new URLSearchParams({ filename, source: resolveMediaSource(filename, source), position: String(position) });
+    if (size) params.set("size", String(size));
+    return api.apiURL(`/prompt-extractor/video-frame?${params}`);
+}
+
+// Reduced frames while playing or scrubbing: one fetch in flight, the latest
+// position wins; the full frame follows when the playhead settles.
+function pumpFrame(node, position) {
+    const pe = node._pe;
+    pe.wantedFrame = position;
+    pe.pumping ??= (async () => {
+        while (pe.wantedFrame !== null) {
+            const at = pe.wantedFrame;
+            pe.wantedFrame = null;
+            const src = frameUrl(imageValue(node), at, sourceFolder(node), PREVIEW_FRAME_SIZE);
+            const loaded = await new Promise((resolve) => {
+                const img = new Image();
+                img.onload = () => resolve(true);
+                img.onerror = () => resolve(false);
+                img.src = src;
+            });
+            if (loaded && pe.preview) {
+                pe.preview = { ...pe.preview, src };
+                pe.card.refresh();
+            }
+        }
+        pe.pumping = null;
+    })();
+    return pe.pumping;
+}
 
 /**
- * Extract metadata and update recipe indicator (without affecting display)
+ * Extract metadata and update the Info state (without affecting display)
  */
 async function extractAndUpdateMetadata(node, filename) {
-    if (!filename || filename === "(none)") {
-        node.hasWorkflow = false;
-        node.setDirtyCanvas(true, true);
-        return;
-    }
+    const setWorkflow = (found) => {
+        node.hasWorkflow = found;
+        node._pe.card.refresh();
+    };
+    if (!filename || filename === "(none)") return setWorkflow(false);
 
     try {
-        const ext = filename.split('.').pop().toLowerCase();
+        const ext = extensionOf(filename);
         const viewType = node._sourceFolder || 'input';
         const fileUrl = buildPreviewUrl(filename, viewType);
-        
+
         // Fetch the file to extract metadata
         const response = await fetch(fileUrl);
         if (!response.ok) {
             console.warn(`[PromptExtractor] Failed to fetch file for metadata: ${filename}`);
-            node.hasWorkflow = false;
-            node.setDirtyCanvas(true, true);
-            return;
+            return setWorkflow(false);
         }
-        
+
         const fileBlob = await response.blob();
         let metadata = null;
 
-        // Extract based on file type
         if (ext === 'png') {
             metadata = await getPNGMetadata(fileBlob);
         } else if (ext === 'webp') {
@@ -2322,41 +1431,21 @@ async function extractAndUpdateMetadata(node, filename) {
             metadata = await getJPEGMetadata(fileBlob);
         } else if (ext === 'json') {
             metadata = await getJSONMetadata(fileBlob);
-        } else if (['mp4', 'webm', 'mov', 'avi'].includes(ext)) {
-            console.log(`[PromptExtractor] Attempting JavaScript video metadata extraction for: ${filename}`);
+        } else if (VIDEO_EXTENSIONS.includes(ext)) {
             metadata = await getVideoMetadata(fileBlob);
-            
             // If JavaScript parser failed, ask Python to try with ffprobe
-            if (metadata === null) {
-                console.log(`[PromptExtractor] JavaScript parser returned null, trying Python ffprobe for: ${filename}`);
-                metadata = await extractVideoMetadataWithPython(filename, resolveMediaSource(filename, viewType));
-                
-                if (metadata) {
-                    console.log(`[PromptExtractor] Successfully got metadata from Python for: ${filename}`);
-                } else {
-                    console.log(`[PromptExtractor] Python also returned no metadata for: ${filename}`);
-                }
-            } else {
-                console.log(`[PromptExtractor] JavaScript successfully extracted metadata for: ${filename}`);
-            }
+            if (metadata === null) metadata = await extractVideoMetadataWithPython(filename, resolveMediaSource(filename, viewType));
         }
 
-        // Cache metadata for Python backend (only if we extracted it and Python doesn't already have it)
-        if (metadata !== null) {
-            await cacheFileMetadata(filename, metadata);
-        }
+        // Cache metadata (or lack thereof) for the Python backend
+        await cacheFileMetadata(filename, metadata);
 
-        // Update recipe status
         if (ext === 'json') {
-            node.hasWorkflow = !!(metadata && (metadata.workflow || (metadata.nodes && metadata.links)));
+            setWorkflow(!!(metadata && (metadata.workflow || (metadata.nodes && metadata.links))));
         } else {
-            // Check for ComfyUI workflow or A1111 parameters
-            node.hasWorkflow = !!(metadata && (metadata.workflow || metadata.parameters));
+            // ComfyUI workflow or A1111 parameters
+            setWorkflow(!!(metadata && (metadata.workflow || metadata.parameters)));
         }
-
-        // Force canvas redraw to update indicator
-        node.setDirtyCanvas(true, true);
-        app.graph.setDirtyCanvas(true, true);
 
         // Extract full preview data for RecipeBuilder's "Update Recipe" button.
         // Runs the Python parse+build pipeline on the cached metadata so WB can
@@ -2373,7 +1462,6 @@ async function extractAndUpdateMetadata(node, filename) {
                         const normalizedExtracted = _normalizeExtractedLoraOrder(previewData.extracted);
                         node.properties = node.properties || {};
                         node.properties.pe_extracted_data = JSON.stringify(normalizedExtracted);
-                        console.log(`[PromptExtractor] Cached extracted preview data for: ${filename}`);
                     }
                 }
             } catch (previewErr) {
@@ -2382,337 +1470,455 @@ async function extractAndUpdateMetadata(node, filename) {
         }
     } catch (error) {
         console.error("[PromptExtractor] Error extracting metadata:", error);
-        node.hasWorkflow = false;
-        node.setDirtyCanvas(true, true);
+        setWorkflow(false);
     }
 }
 
 /**
- * Load and display an image in the node
+ * Show the selected file: a picture, a video frame, or a note for a workflow .json
  */
 async function loadAndDisplayImage(node, filename) {
-    if (!filename) {
-        // Show placeholder for empty
-        showPlaceholder(node);
-        return;
-    }
-
-    // Check file extension to determine if it's an image or video
-    const ext = filename.split('.').pop().toLowerCase();
-    const imageExtensions = ['png', 'jpg', 'jpeg', 'webp'];
-    const videoExtensions = ['mp4', 'webm', 'mov', 'avi'];
-
-    if (videoExtensions.includes(ext)) {
-        // It's a video - extract and display frame at specified position
-        loadVideoFrame(node, filename);
-        return;
-    }
-
-    if (!imageExtensions.includes(ext)) {
-        // Handle JSON files
-        if (ext === 'json') {
-            loadJSONFile(node, filename);
-        } else {
-            // Unknown file type - show placeholder
-            showPlaceholder(node);
-        }
-        return;
-    }
-
-    // It's an image - load, display, and extract metadata
-    loadImageFile(node, filename);
-}
-
-/**
- * Load an image file, display it, and extract metadata
- */
-async function loadImageFile(node, filename) {
-    try {
-        const viewType = node._sourceFolder || 'input';
-        const fileUrl = buildPreviewUrl(filename, viewType);
-
-        const imageBlob = await fetch(fileUrl).then(res => res.blob());
-
-        // Extract metadata from image file (PNG or JPEG/WebP)
-        const ext = filename.split('.').pop().toLowerCase();
-        let metadata = null;
-
-        if (ext === 'png') {
-            metadata = await getPNGMetadata(imageBlob);
-        } else if (ext === 'webp') {
-            metadata = await getWebPMetadata(imageBlob);
-        } else if (['jpg', 'jpeg'].includes(ext)) {
-            metadata = await getJPEGMetadata(imageBlob);
-        }
-
-        // Cache metadata (or lack thereof) for Python backend
-        await cacheFileMetadata(filename, metadata);
-
-        // Update recipe status flag - check for workflow or parameters
-        node.hasWorkflow = !!(metadata && (metadata.workflow || metadata.parameters));
-        
-        // Force canvas redraw to update indicator immediately
-        node.setDirtyCanvas(true, true);
-        app.graph.setDirtyCanvas(true, true);
-
-        // Load and display the image
-        const img = new Image();
-        img.onload = () => {
-            node.imgs = [img];
-            node.imageIndex = 0;
-            // Track that this image is now loaded
-            node._loadedImageFilename = filename;
-
-            // Resize node to fit image (like Load Image does)
-            const targetWidth = Math.max(node.size[0], 256);
-            const targetHeight = Math.max(node.size[1], img.naturalHeight * (targetWidth / img.naturalWidth) + 100);
-            node.setSize([targetWidth, targetHeight]);
-
-            node.setDirtyCanvas(true, true);
-            app.graph.setDirtyCanvas(true, true);
-        };
-
-        img.onerror = () => {
-            console.error(`[PromptExtractor] Failed to load image: ${filename}`);
-            showPlaceholder(node);
-        };
-
-        // Load from input/output directory
-        img.src = `${fileUrl}&${Date.now()}`;
-    } catch (error) {
-        console.error("[PromptExtractor] Error loading image:", error);
-        showPlaceholder(node);
-    }
-}
-
-/**
- * Load a JSON file and extract metadata
- */
-async function loadJSONFile(node, filename) {
-    try {
-        const viewType = node._sourceFolder || 'input';
-        const fileUrl = buildPreviewUrl(filename, viewType);
-
-        const jsonBlob = await fetch(fileUrl).then(res => res.blob());
-
-        // Extract metadata from JSON file
-        const metadata = await getJSONMetadata(jsonBlob);
-        // Cache metadata (or lack thereof) for Python backend
-        await cacheFileMetadata(filename, metadata);
-
-        // Update recipe status flag
-        // Check if metadata has workflow property OR if metadata itself is a workflow (has nodes/links)
-        node.hasWorkflow = !!(metadata && (metadata.workflow || (metadata.nodes && metadata.links)));
-        // Track that this JSON is now loaded
+    if (!filename || filename === "(none)") return showNote(node, "Browse, drop or pick a file with a workflow");
+    const ext = extensionOf(filename);
+    if (VIDEO_EXTENSIONS.includes(ext)) return loadVideoFrame(node, filename);
+    if (ext === "json") {
         node._loadedImageFilename = filename;
-        
-        // Force canvas redraw to update indicator immediately
-        node.setDirtyCanvas(true, true);
-        app.graph.setDirtyCanvas(true, true);
-
-        // Show placeholder for JSON files (no visual preview)
-        showPlaceholder(node);
-    } catch (error) {
-        console.error("[PromptExtractor] Error loading JSON:", error);
-        showPlaceholder(node);
+        return showNote(node, "Workflow file (.json)");
     }
+    if (!IMAGE_EXTENSIONS.includes(ext)) return showNote(node, "No preview for this file");
+    showPicture(node, `${buildPreviewUrl(filename, node._sourceFolder || "input")}&${Date.now()}`, filename);
 }
 
 /**
  * Load a video frame from the server-side PyAV endpoint (for H265/yuv444 videos).
  */
 function loadVideoFrameFromServer(node, filename, framePosition, viewType) {
-    const frameSource = resolveMediaSource(filename, viewType);
-    const frameUrl = `/prompt-extractor/video-frame?filename=${encodeURIComponent(filename)}&source=${frameSource}&position=${framePosition}`;
     const img = new Image();
     img.onload = () => {
-        node.imgs = [img];
-        node.imageIndex = 0;
-        node._loadedImageFilename = filename;
-        node._loadedFramePosition = framePosition;
-
         // Cache as base64 for Python backend
         const canvas = document.createElement('canvas');
         canvas.width = img.naturalWidth;
         canvas.height = img.naturalHeight;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0);
+        canvas.getContext('2d').drawImage(img, 0, 0);
         const frameData = canvas.toDataURL('image/png');
         cacheVideoFrame(filename, frameData, framePosition);
-
-        // Resize node to fit image
-        const targetWidth = Math.max(node.size[0], 256);
-        const targetHeight = Math.max(node.size[1], img.naturalHeight * (targetWidth / img.naturalWidth) + 100);
-        node.setSize([targetWidth, targetHeight]);
-
-        node.setDirtyCanvas(true, true);
-        app.graph.setDirtyCanvas(true, true);
+        showPicture(node, frameData, filename, framePosition);
     };
     img.onerror = () => {
         console.error(`[PromptExtractor] Server-side frame extraction failed for: ${filename}`);
-        showPlaceholder(node);
+        showNote(node, "Could not read this video");
     };
-    img.src = frameUrl;
+    img.src = frameUrl(filename, framePosition, viewType);
 }
 
 /**
- * Load frame from a video file at specified position and extract metadata
+ * Show the video's frame at frame_position and hand it to Python for the run
  */
 async function loadVideoFrame(node, filename) {
-    try {
-        // Get frame position from the widget (0.0 to 1.0)
-        const framePositionWidget = node.widgets?.find(w => w.name === "frame_position");
-        const framePosition = framePositionWidget ? framePositionWidget.value : 0.0;
-        const viewType = node._sourceFolder || 'input';
+    const framePosition = Number(findWidget(node, "frame_position")?.value) || 0;
+    const viewType = node._sourceFolder || 'input';
 
-        const videoUrl = buildPreviewUrl(filename, viewType);
+    // A video the browser cannot decode goes straight to the server
+    if (_nonBrowserDecodableVideos.has(filename)) {
+        loadVideoFrameFromServer(node, filename, framePosition, viewType);
+        return;
+    }
 
-        // If this video is already known to be non-browser-decodable, go straight to server
-        if (_nonBrowserDecodableVideos.has(filename)) {
-            // Still fetch metadata on first load (not on scrub)
-            if (!node._metadataCached) {
-                try {
-                    const videoBlob = await fetch(videoUrl).then(res => res.blob());
-                    const metadata = await getVideoMetadata(videoBlob);
-                    await cacheFileMetadata(filename, metadata);
-                    node.hasWorkflow = !!(metadata && (metadata.workflow || metadata.parameters));
-                    node._metadataCached = true;
-                    node.setDirtyCanvas(true, true);
-                } catch (e) {
-                    console.warn("[PromptExtractor] Metadata extraction failed:", e);
-                }
+    const video = document.createElement('video');
+    video.crossOrigin = 'anonymous';
+    video.preload = 'auto';
+    video.muted = true;
+    video.playsInline = true;
+    video.style.cssText = 'position:fixed;top:-9999px;left:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
+
+    const cleanupVideo = () => {
+        video.onloadedmetadata = null;
+        video.onseeked = null;
+        video.onerror = null;
+        try { video.src = ''; video.load(); } catch (e) { /* ignore */ }
+        video.remove();
+    };
+
+    video.onloadedmetadata = () => {
+        // 0.0 = start, 1.0 = end
+        video.currentTime = framePosition * Math.max(0, video.duration - 0.1);
+    };
+
+    video.onseeked = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+        const frameData = canvas.toDataURL('image/png');
+        // Cache frame as base64 for Python backend
+        cacheVideoFrame(filename, frameData, framePosition);
+        showPicture(node, frameData, filename, framePosition);
+        cleanupVideo();
+    };
+
+    video.onerror = () => {
+        // Remember this video can't be decoded by the browser - skip it on future scrubs
+        _nonBrowserDecodableVideos.add(filename);
+        cleanupVideo();
+        loadVideoFrameFromServer(node, filename, framePosition, viewType);
+    };
+
+    // Append to DOM (some browsers require this for decoding) and load
+    document.body.appendChild(video);
+    video.src = buildPreviewUrl(filename, viewType) + `&${Date.now()}`;
+}
+
+// A new file: the frame picker starts over, the preview and Info follow.
+function fileChanged(node) {
+    const pe = node._pe;
+    const filename = imageValue(node);
+    pe.stopPlayback?.();
+    pe.video = null;
+    pe.wantedFrame = null;
+    if (isVideoFile(filename)) {
+        findWidget(node, "frame_position").value = 0;
+        const source = sourceFolder(node);
+        videoInfo(filename, source).then((info) => {
+            if (imageValue(node) !== filename) return;
+            pe.video = info;
+            pe.card.refresh();
+        });
+    }
+    loadAndDisplayImage(node, filename);
+    extractAndUpdateMetadata(node, filename);
+    pe.card.refresh();
+}
+
+// ---------------------------------------------------------------- card panels
+
+function stagePanel(node) {
+    const pe = node._pe;
+    const stage = el("div", "fbui-stage");
+    const img = el("img", "fbui-fit");
+    img.draggable = false;
+    const empty = el("div", "fbui-stage-empty");
+    const tools = el("div", "fbui-stage-tools");
+    const info = button("Info", { small: true, onClick: () => showExtractorWorkflowDiscoverySummary(node) });
+    const large = button("", { icon: ICONS.open, small: true, title: "Open a large preview", onClick: () => {
+        const filename = imageValue(node);
+        if (isVideoFile(filename)) showVideoPreviewModal(filename, node._sourceFolder || "input");
+        else showImagePreviewModal(filename, node._sourceFolder || "input");
+    } });
+    tools.append(info, large);
+    stage.append(img, empty, tools);
+    // A click on the preview opens the browser, as on Load Image+.
+    stage.addEventListener("click", (event) => {
+        if (!event.target.closest("button")) browse(node);
+    });
+    stage.addEventListener("pointerenter", () => { _peHoveredNode = node; });
+    stage.addEventListener("pointerleave", () => { if (_peHoveredNode === node) _peHoveredNode = null; });
+    return {
+        element: stage,
+        sync() {
+            const linked = videoLinked(node);
+            const preview = !linked && pe.preview;
+            img.hidden = !preview;
+            if (preview && img.getAttribute("src") !== preview.src) img.src = preview.src;
+            empty.hidden = !!preview;
+            empty.textContent = linked ? "Reads the connected video" : pe.note;
+            stage.style.cursor = linked ? "" : "pointer";
+            info.hidden = linked || !hasFile(node);
+            info.disabled = !node.hasWorkflow;
+            info.classList.toggle("on", !!node.hasWorkflow);
+            info.title = node.hasWorkflow ? "What this file's workflow holds" : "No workflow found in this file";
+            large.hidden = linked || !preview;
+        },
+    };
+}
+
+// Frame picker for videos, as Load Image+'s: play, a rail with a playhead and
+// a FRAME number box with the time. With the frame count known, frame n is
+// stored as n / frames; otherwise the rail sets the 0..1 position itself.
+function framePanel(node) {
+    const pe = node._pe;
+    const frames = () => (pe.video?.frames > 1 ? pe.video.frames : 0);
+    const position = () => Number(findWidget(node, "frame_position")?.value) || 0;
+    const settle = () => {
+        if (isVideoFile(imageValue(node))) loadVideoFrame(node, imageValue(node));
+        notifyChange();
+    };
+    const setPosition = (value, settled) => {
+        stop();
+        findWidget(node, "frame_position").value = Math.max(0, Math.min(1, value));
+        if (settled) settle();
+        else pumpFrame(node, position());
+        pe.card.refresh();
+        node.setDirtyCanvas(true, true);
+    };
+    const toFrame = (count, fraction) => Math.min(count - 1, Math.max(0, Math.round(fraction * (count - 1))));
+
+    // Each tick awaits a frame, so a pause usually lands mid-fetch; the
+    // session counter lets that tick die instead of rescheduling.
+    const playback = { session: 0, playing: false, timer: 0 };
+    const stop = () => {
+        if (!playback.playing) return;
+        playback.playing = false;
+        playback.session++;
+        clearTimeout(playback.timer);
+        play.innerHTML = ICONS.play;
+        settle();
+    };
+    const start = () => {
+        const count = frames();
+        if (!count || playback.playing) return;
+        let next = Math.min(count - 1, Math.round(position() * count));
+        // From the start when parked on the last frame.
+        if (next >= count - 1) next = 0;
+        playback.playing = true;
+        play.innerHTML = ICONS.pause;
+        const session = ++playback.session;
+        const interval = 1000 / (Number(pe.video.fps) || 30);
+        const tick = async () => {
+            if (playback.session !== session) return;
+            const started = performance.now();
+            findWidget(node, "frame_position").value = next / count;
+            pe.card.refresh();
+            await pumpFrame(node, next / count);
+            if (playback.session !== session) return;
+            if (next >= count - 1) return stop();
+            next++;
+            playback.timer = setTimeout(tick, Math.max(0, interval - (performance.now() - started)));
+        };
+        tick();
+    };
+    const play = button("", { icon: ICONS.play, title: "Play the video on the node; pause keeps the frame shown", onClick: () => (playback.playing ? stop() : start()) });
+    pe.stopPlayback = () => {
+        if (!playback.playing) return;
+        playback.playing = false;
+        playback.session++;
+        clearTimeout(playback.timer);
+        play.innerHTML = ICONS.play;
+    };
+
+    const panel = el("div");
+    panel.style.cssText = "display:flex;flex-direction:column;gap:6px;height:100%;justify-content:center";
+    const track = rail({
+        title: "Press or drag to pick the frame the node reads.",
+        onSeek: (fraction, settled) => {
+            const count = frames();
+            setPosition(count ? toFrame(count, fraction) / count : fraction, settled);
+        },
+    });
+    const transport = el("div", "fbui-field");
+    transport.style.flex = "none";
+    transport.style.height = `${ROW_HEIGHT}px`;
+    transport.append(play, track.root);
+    track.root.style.flex = "1";
+    const line = el("div", "fbui-field");
+    line.style.flex = "none";
+    line.style.height = `${ROW_HEIGHT}px`;
+    const scrub = makeScrub({
+        value: 0, min: 0, max: 1, step: 0.01, fineStep: 0.001, decimals: 2,
+        title: "Which frame of the video to read.",
+        onChange: (value) => {
+            const count = frames();
+            setPosition(count ? value / count : value, false);
+        },
+        onSettle: settle,
+    });
+    scrub.root.style.cssText = "flex:none;width:84px";
+    const readout = el("span", "fbui-readout");
+    line.append(el("span", "fbui-tag", "Frame"), scrub.root, readout);
+    panel.append(transport, line);
+
+    let mode = null;
+    return {
+        element: panel,
+        sync() {
+            const count = frames();
+            play.disabled = !count;
+            if (mode !== count) {
+                mode = count;
+                scrub.setRange(count ? { min: 0, max: count - 1, step: 1, fineStep: 1, decimals: 0 } : { min: 0, max: 1, step: 0.01, fineStep: 0.001, decimals: 2 });
             }
-            loadVideoFrameFromServer(node, filename, framePosition, viewType);
-            return;
+            readout.replaceChildren();
+            if (count) {
+                const frame = Math.min(count - 1, Math.round(position() * count));
+                scrub.set(frame);
+                track.set(count > 1 ? frame / (count - 1) : 0);
+                const fps = Number(pe.video.fps) || 0;
+                if (fps > 0) readout.append(el("b", "", `${(frame / fps).toFixed(2)} s`), document.createTextNode(` · of ${count} frames`));
+                else readout.append(document.createTextNode(`of ${count} frames`));
+            } else {
+                scrub.set(position());
+                track.set(position());
+                readout.textContent = "position";
+            }
+        },
+    };
+}
+
+// The footnote under the preview: the picture's size.
+function captionPanel(node) {
+    const caption = el("div", "fbui-caption");
+    return {
+        element: caption,
+        sync() {
+            const preview = node._pe.preview;
+            caption.textContent = preview && !videoLinked(node) ? `${preview.width} × ${preview.height}` : "—";
+        },
+    };
+}
+
+// ---------------------------------------------------------------- node
+
+// Old workflows carry inputs and outputs these nodes no longer have.
+function migrateSlots(node) {
+    const isWorkflowExtractor = node.type === "RecipeExtractor";
+    const VALID_INPUTS = isWorkflowExtractor ? new Set([]) : new Set(["lora_stack_a", "lora_stack_b", "video"]);
+    if (node.inputs) {
+        for (let i = node.inputs.length - 1; i >= 0; i--) {
+            if (!VALID_INPUTS.has(node.inputs[i].name)) node.removeInput(i);
         }
-
-        // Fetch metadata only once per video (not on every scrub)
-        if (!node._metadataCached) {
-            try {
-                const videoBlob = await fetch(videoUrl).then(res => res.blob());
-
-                // Extract metadata from video file
-                const metadata = await getVideoMetadata(videoBlob);
-                // Cache metadata (or lack thereof) for Python backend
-                await cacheFileMetadata(filename, metadata);
-                node._metadataCached = true;
-
-                // Update recipe status flag - check for workflow or parameters
-                node.hasWorkflow = !!(metadata && (metadata.workflow || metadata.parameters));
-
-                // Force canvas redraw to update indicator immediately
-                node.setDirtyCanvas(true, true);
-                app.graph.setDirtyCanvas(true, true);
-            } catch (e) {
-                console.warn("[PromptExtractor] Metadata extraction failed:", e);
+    }
+    const VALID_OUTPUTS = isWorkflowExtractor
+        ? [
+            { name: "image",           type: "IMAGE" },
+            { name: "manager_data",    type: "MANAGER_DATA" },
+        ]
+        : [
+            { name: "positive_prompt", type: "STRING" },
+            { name: "negative_prompt", type: "STRING" },
+            { name: "lora_stack_a",    type: "LORA_STACK" },
+            { name: "lora_stack_b",    type: "LORA_STACK" },
+            { name: "image",           type: "IMAGE" },
+        ];
+    if (!node.outputs) return;
+    const namesMatch = node.outputs.length === VALID_OUTPUTS.length &&
+        VALID_OUTPUTS.every((v, i) => node.outputs[i]?.name === v.name && node.outputs[i]?.type === v.type);
+    if (namesMatch) return;
+    // Preserve existing links by output name (recipe_data was renamed manager_data)
+    const legacyNames = { recipe_data: "manager_data" };
+    const savedByIndex = node.outputs.map(o => o.links ? [...o.links] : null);
+    const savedLinks = new Map(node.outputs.map((o, i) => [legacyNames[o.name] || o.name, savedByIndex[i]]));
+    node.outputs.length = 0;
+    for (let i = 0; i < VALID_OUTPUTS.length; i++) {
+        node.addOutput(VALID_OUTPUTS[i].name, VALID_OUTPUTS[i].type);
+        const links = savedLinks.has(VALID_OUTPUTS[i].name) || isWorkflowExtractor
+            ? savedLinks.get(VALID_OUTPUTS[i].name)
+            : savedByIndex[i];
+        if (!links) continue;
+        node.outputs[i].links = links;
+        for (const linkId of links) {
+            const link = node.graph?.links?.[linkId];
+            if (link) {
+                link.origin_slot = i;
+                link.type = VALID_OUTPUTS[i].type;
             }
         }
-
-        // Create a video element for frame extraction
-        const video = document.createElement('video');
-        video.crossOrigin = 'anonymous';
-        video.preload = 'auto';
-        video.muted = true;
-        video.playsInline = true;
-        video.style.cssText = 'position:fixed;top:-9999px;left:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
-
-        const cleanupVideo = () => {
-            video.onloadedmetadata = null;
-            video.onseeked = null;
-            video.onerror = null;
-            try { video.src = ''; video.load(); } catch (e) { /* ignore */ }
-            if (video.parentNode) video.parentNode.removeChild(video);
-        };
-
-        video.onloadedmetadata = () => {
-            // Calculate frame time based on position (0.0 = start, 1.0 = end)
-            const frameTime = framePosition * Math.max(0, video.duration - 0.1);
-            video.currentTime = frameTime;
-        };
-
-        video.onseeked = () => {
-            // Create canvas to draw the video frame
-            const canvas = document.createElement('canvas');
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
-            const ctx = canvas.getContext('2d');
-
-            // Draw the video frame to canvas
-            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-            // Convert canvas to image
-            const img = new Image();
-            img.onload = () => {
-                // Display the frame
-                node.imgs = [img];
-                node.imageIndex = 0;
-                // Track that this video frame is now loaded at this specific position
-                node._loadedImageFilename = filename;
-                node._loadedFramePosition = framePosition;
-
-                // Cache frame as base64 for Python backend
-                const frameData = canvas.toDataURL('image/png');
-                cacheVideoFrame(filename, frameData, framePosition);
-
-                // Resize node to fit image
-                const targetWidth = Math.max(node.size[0], 256);
-                const targetHeight = Math.max(node.size[1], img.naturalHeight * (targetWidth / img.naturalWidth) + 100);
-                node.setSize([targetWidth, targetHeight]);
-
-                node.setDirtyCanvas(true, true);
-                app.graph.setDirtyCanvas(true, true);
-                cleanupVideo();
-            };
-
-            img.onerror = () => {
-                console.error(`[PromptExtractor] Failed to create image from video frame at position ${framePosition.toFixed(2)}`);
-                cleanupVideo();
-                showPlaceholder(node);
-            };
-
-            img.src = canvas.toDataURL('image/png');
-        };
-
-        video.onerror = () => {
-            console.log(`[PromptExtractor] Browser cannot decode video, using server-side extraction: ${filename}`);
-            // Remember this video can't be decoded by browser - skip browser attempt on future scrubs
-            _nonBrowserDecodableVideos.add(filename);
-            cleanupVideo();
-            loadVideoFrameFromServer(node, filename, framePosition, viewType);
-        };
-
-        // Append to DOM (some browsers require this for decoding) and load
-        document.body.appendChild(video);
-        video.src = videoUrl + `&${Date.now()}`;
-    } catch (error) {
-        console.error("[PromptExtractor] Error loading video:", error);
-        showPlaceholder(node);
     }
 }
 
-/**
- * Show placeholder image for non-image files
- */
-function showPlaceholder(node) {
-    // Clear the loaded filename and frame position since we're showing a placeholder
-    node._loadedImageFilename = null;
-    node._loadedFramePosition = null;
-    node._metadataCached = false;
-    
-    const placeholderImg = new Image();
-    placeholderImg.src = PLACEHOLDER_IMAGE_PATH;
-    placeholderImg.onload = () => {
-        node.imgs = [placeholderImg];
-        node.imageIndex = 0;
-        
-        // Resize node to fit placeholder image
-        const targetWidth = Math.max(node.size[0], 256);
-        const targetHeight = Math.max(node.size[1], placeholderImg.naturalHeight * (targetWidth / placeholderImg.naturalWidth) + 100);
-        node.setSize([targetWidth, targetHeight]);
-        
-        node.setDirtyCanvas(true, true);
-        app.graph.setDirtyCanvas(true, true);
+const sourceLabel = (value) => (value === "(none)" ? value : basenameForDisplay(stripAnnotation(value)));
+
+function setupNode(node) {
+    const pe = { card: null, preview: null, note: "", video: null, ticket: 0, wantedFrame: null, pumping: null };
+    node._pe = pe;
+    node.hasWorkflow = false;
+    // The metadata helpers read the folder the file comes from.
+    Object.defineProperty(node, "_sourceFolder", { configurable: true, get: () => sourceFolder(node) });
+    hideWidget(findWidget(node, "source_folder"));
+    hideWidget(findWidget(node, "frame_position"));
+
+    const picking = (_values, n) => !videoLinked(n);
+    const rows = [
+        {
+            widget: "image", label: "Source", kind: "select", labels: sourceLabel, when: picking,
+            button: [
+                { text: "", icon: ICONS.chevronLeft, title: "Previous file (←)", onClick: (n) => stepFile(n, -1) },
+                { text: "", icon: ICONS.chevronRight, title: "Next file (→)", onClick: (n) => stepFile(n, 1) },
+                { text: "Browse", icon: ICONS.folder, soft: true, title: "Browse for an image, video or workflow .json", onClick: (n) => browse(n) },
+            ],
+        },
+    ];
+    if (findWidget(node, "use_lora_input_only")) rows.push({ widget: "use_lora_input_only", label: "LoRAs", offText: "extract", onText: "input only" });
+    rows.push(
+        { panel: stagePanel, grow: true, height: STAGE_MIN_HEIGHT },
+        { panel: framePanel, height: FRAME_PANEL_HEIGHT, when: (_values, n) => picking(_values, n) && isVideoFile(imageValue(n)) },
+        { panel: captionPanel, height: CAPTION_HEIGHT },
+    );
+    pe.card = mountCard(node, { minWidth: MIN_WIDTH, rows });
+    helpBadge(node, GUIDE);
+
+    chainCallback(findWidget(node, "image"), "callback", () => fileChanged(node));
+    chainCallback(node, "onConnectionsChange", () => queueMicrotask(() => pe.card.refresh()));
+
+    // Files dropped on the node go to the input folder.
+    node.onDragOver = (event) => !!event.dataTransfer?.types?.includes?.("Files");
+    node.onDragDrop = async (event) => {
+        const file = event.dataTransfer?.files?.[0];
+        if (!file) return false;
+        if (!["png", "jpg", "jpeg", "webp", "json", ...VIDEO_EXTENSIONS].includes(extensionOf(file.name))) {
+            console.warn(`[PromptExtractor] Unsupported file type: ${file.name}`);
+            return false;
+        }
+        const body = new FormData();
+        body.append("image", file);
+        body.append("subfolder", "");
+        body.append("type", "input");
+        const response = await api.fetchApi("/upload/image", { method: "POST", body });
+        if (!response.ok) {
+            console.error("[PromptExtractor] Upload failed:", response.status);
+            return true;
+        }
+        const { name } = await response.json();
+        findWidget(node, "source_folder").value = "input";
+        node.properties._browsePath = "";
+        await refreshFileList(node, name);
+        pickFile(node, name);
+        return true;
     };
+
+    // Restored workflows: list the folder again and show the saved file.
+    const show = () => {
+        refreshFileList(node);
+        if (!hasFile(node)) return showNote(node, "Browse, drop or pick a file with a workflow");
+        const filename = imageValue(node);
+        if (isVideoFile(filename)) videoInfo(filename, sourceFolder(node)).then((info) => {
+            pe.video = info;
+            pe.card.refresh();
+        });
+        loadAndDisplayImage(node, filename);
+        extractAndUpdateMetadata(node, filename);
+    };
+    chainCallback(node, "onConfigure", function () {
+        pe.configured = true;
+        migrateSlots(this);
+        show();
+    });
+    queueMicrotask(() => {
+        if (!pe.configured) show();
+    });
 }
 
-console.log("[PromptExtractor] Extension loaded");
+app.registerExtension({
+    name: "PromptExtractor",
+
+    async setup() {
+        installArrowKeyNavigation();
+        // Python asks for a video frame it has no cached copy of.
+        api.addEventListener("prompt-extractor-extract-frame", async (event) => {
+            const { filename, frame_position } = event.detail;
+            for (const node of app.graph?._nodes ?? []) {
+                if (!NODE_TYPES.includes(node.type) || findWidget(node, "image")?.value !== filename) continue;
+                if (frame_position !== undefined) findWidget(node, "frame_position").value = frame_position;
+                await loadAndDisplayImage(node, filename);
+                break;
+            }
+        });
+    },
+
+    beforeRegisterNodeDef(nodeType, nodeData) {
+        if (!NODE_TYPES.includes(nodeData.name)) return;
+        hideInputsInDef(nodeData, ["source_folder", "image", "frame_position", "use_lora_input_only"]);
+        chainCallback(nodeType.prototype, "onNodeCreated", function () {
+            setupNode(this);
+            this.setSize([Math.max(MIN_WIDTH, this.size[0]), Math.max(480, this.size[1])]);
+        });
+    },
+});

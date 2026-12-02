@@ -1710,6 +1710,8 @@ async def extract_video_frame_api(request):
         filename = request.rel_url.query.get('filename', '')
         source = request.rel_url.query.get('source', 'input')
         position = float(request.rel_url.query.get('position', '0.0'))
+        # A reduced frame (longest side in pixels) for playback and scrubbing; 0 is full size.
+        size = int(request.rel_url.query.get('size', '0') or 0)
 
         if not filename:
             return server.web.json_response({"error": "Missing filename"}, status=400)
@@ -1721,6 +1723,8 @@ async def extract_video_frame_api(request):
         img = extract_video_frame_av(file_path, position)
         if img is None:
             return server.web.json_response({"error": "Failed to extract frame"}, status=500)
+        if size > 0:
+            img.thumbnail((size, size))
 
         # Return as JPEG image
         import io
@@ -1734,6 +1738,29 @@ async def extract_video_frame_api(request):
         )
     except Exception as e:
         print(f"[PromptExtractor] Error in video-frame API: {e}")
+        return server.web.json_response({"error": str(e)}, status=500)
+
+
+@server.PromptServer.instance.routes.get("/prompt-extractor/video-info")
+async def video_info_api(request):
+    """Frame count and rate of a video, for the node's frame picker."""
+    filename = request.rel_url.query.get('filename', '')
+    source = request.rel_url.query.get('source', 'input')
+    if not filename:
+        return server.web.json_response({"error": "Missing filename"}, status=400)
+    file_path = _resolve_media_path(filename, source=source, allow_temp_fallback=False)
+    if not file_path or not os.path.exists(file_path):
+        return server.web.json_response({"error": "File not found"}, status=404)
+    try:
+        import av
+        with av.open(file_path) as container:
+            stream = container.streams.video[0]
+            fps = float(stream.average_rate or 0)
+            frames = stream.frames
+            if not frames and stream.duration and stream.time_base and fps > 0:
+                frames = int(round(float(stream.duration * stream.time_base) * fps))
+        return server.web.json_response({"frames": int(frames or 0), "fps": fps})
+    except Exception as e:
         return server.web.json_response({"error": str(e)}, status=500)
 
 
@@ -2889,8 +2916,8 @@ def parse_workflow_for_prompts(prompt_data, workflow_data=None):
                         positive_prompts.append(val.strip())
                         break
 
-            elif node_type == 'PromptManagerAdvanced':
-                # Widget order: [category, name, use_prompt_input, use_lora_input, text, swap_lora_outputs]
+            elif node_type in ('PromptManagerAdvanced', 'PromptManagerV2'):
+                # Widget order: [category, name, use_prompt_input, use_lora_input|lora_mode, text, ...]
                 pm_text = widgets_values[4] if len(widgets_values) > 4 else None
                 if pm_text and isinstance(pm_text, str) and len(pm_text.strip()) > 0:
                     positive_prompts.append(pm_text.strip())
@@ -3406,7 +3433,7 @@ def parse_workflow_for_prompts(prompt_data, workflow_data=None):
                     positive_prompts.append(text)
 
         # PromptManager nodes (always positive)
-        elif class_type == 'PromptManager':
+        elif class_type in ('PromptManager', 'PromptManagerV2'):
             text = inputs.get('text', '')
             if text and isinstance(text, str):
                 positive_prompts.append(text)
@@ -3802,7 +3829,10 @@ def convert_workflow_to_prompt_format(workflow_data):
             if len(widgets_values) >= 3:
                 inputs['strength_clip'] = widgets_values[2]
 
-        elif class_type in ['PromptManager', 'PromptManagerAdvanced']:
+        elif class_type in ('PromptManagerAdvanced', 'PromptManagerV2') and len(widgets_values) > 4 and isinstance(widgets_values[4], str):
+            inputs['text'] = widgets_values[4]
+
+        elif class_type == 'PromptManager':
             # Find text widget value
             for val in widgets_values:
                 if isinstance(val, str) and len(val) > 20:  # Likely the prompt text
