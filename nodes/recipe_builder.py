@@ -797,7 +797,7 @@ class WorkflowBuilder:
     RETURN_TYPES  = ("MANAGER_DATA",)
     RETURN_NAMES  = ("manager_data",)
     FUNCTION      = "execute"
-    CATEGORY      = "Prompt Manager"
+    CATEGORY      = "Prompt Manager/Recipe"
     OUTPUT_NODE   = True
     DESCRIPTION   = (
         "Workflow Builder. Extracts parameters from images/workflows, provides "

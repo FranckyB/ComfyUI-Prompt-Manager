@@ -19,7 +19,7 @@ class RecipeBuilderMultiPrompts:
     RETURN_TYPES = ("STRING",)
     RETURN_NAMES = ("multi_prompt",)
     FUNCTION = "bundle"
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Prompts"
     DESCRIPTION = "Bundle model_a/model_b/model_c/model_d prompts into a JSON string payload."
 
     def bundle(self,

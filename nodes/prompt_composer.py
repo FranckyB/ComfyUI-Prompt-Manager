@@ -1149,7 +1149,7 @@ class PromptComposer:
             },
         }
 
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Prompts"
     DESCRIPTION = "Compose multiple prompt fragments with per-part strength in one node."
     RETURN_TYPES = ("STRING", "LORA_STACK", "H3_REF_MODS", "MANAGER_DATA")
     RETURN_NAMES = ("Prompt", "lora_stack", "mods", "manager_data")

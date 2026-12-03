@@ -50,7 +50,7 @@ const GUIDE = [
     "Pick a prompt with ◀ ▶ or click its name to browse the library.",
     "LoRA stacks in:",
     ["lora_stacks", "one LoRA stack: connect it here, it is stack A."],
-    ["Multi LoRA Stack", "stacks A-D from one node: connect its output here."],
+    ["Multi LoRA Stacker", "stacks A-D from one node: connect its output here."],
     ["Multi LoRA Relay", "several separate stacks: wire them into its lora_stack_a…d, and its lora_stacks out here."],
     "LoRA stacks out: a plain LoRA stack when one stack has LoRAs, a multi LoRA stack when several do. A node that takes one plain stack (a LoRA loader) fails on a prompt with several; put Multi LoRA Relay in between and use its lora_stack_a…d.",
     "Click a LoRA or trigger word to switch it off or on, its number to set the strength; right-click to move or delete it. Save Prompt keeps these edits with the prompt.",

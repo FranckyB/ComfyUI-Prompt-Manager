@@ -106,7 +106,7 @@ class PromptManagerAdvanced:
             }
         }
 
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Prompts"
     DESCRIPTION = "Full-featured prompt manager with multi-slot LoRA stack support, trigger words, and thumbnail browser."
     RETURN_TYPES = ("STRING", "LORA_STACK", "LORA_STACK", "MULTI_LORA_STACK", "MANAGER_DATA")
     RETURN_NAMES = ("prompt", "lora_stack_a", "lora_stack_b", "multi_lora_stack", "manager_data")

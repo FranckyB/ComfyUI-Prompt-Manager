@@ -26,10 +26,10 @@ Allows for Saving and Loading prompts quickly using the Prompt Browser UI.
     - **Do note: If a prompt is saved again, this can change the LoRAs assigned to the Prompt**
 - LoRA Support:
     - Supports the Add-On LoRA Manager to display LoRA Thumbnails on Hover.
-    - LoRA input supports either Traditional LoRA Stackers or the new included Multi LoRA Stack.
+    - LoRA input supports either Traditional LoRA Stackers or the new included Multi LoRA Stacker.
     - Using normal LoRA Stackers, two stacks of LoRAs can be used and will be displayed in our UI.
-    - Connecting Multi LoRA Stack instead allows up to four stacks to be displayed.
-        - Multi LoRA Stack uses the LoRA Manager add-on at its core and is needed for it to work.
+    - Connecting Multi LoRA Stacker instead allows up to four stacks to be displayed.
+        - Multi LoRA Stacker uses the LoRA Manager add-on at its core and is needed for it to work.
     - When LoRAs are used, the UI will display them as tags, allowing strength editing or toggling On or Off.
     - A list of Trigger words can be connected and will be displayed as Tags that can be toggled On or Off.
     - LoRAs are saved with prompt entries; this includes their state (On or Off) as well as their Strength.

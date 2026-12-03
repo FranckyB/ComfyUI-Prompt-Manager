@@ -22,7 +22,7 @@ import { chainCallback, el, keepKeyInField } from "./fbui/dom.js";
 import { confirm, openModal } from "./fbui/modal.js";
 import { CAPTION_HEIGHT, FONT, RADIUS, RADIUS_CARD, RADIUS_XS, ROW_HEIGHT, T, Z_MENU } from "./fbui/theme.js";
 import { makeScrub } from "./fbui/scrub.js";
-import { findWidget, hideInputsInDef, hideWidget, isWidgetHidden, showWidget, suppressCorePreview, widgetLinked } from "./fbui/widgets.js";
+import { findWidget, hideInputsInDef, hideWidget, suppressCorePreview, widgetLinked } from "./fbui/widgets.js";
 import { DEFAULT_THUMBNAIL } from "./prompt_manager_advanced.js";
 import { showThumbnailBrowser } from "./prompt_browser.js";
 import { COMPOSER_ENDPOINT_PREFIX, getComposerEntry, loadComposerPrompts } from "./prompt_composer_common.js";
@@ -1552,30 +1552,5 @@ app.registerExtension({
             setupNode(this);
             this.setSize([Math.max(MIN_NODE_WIDTH, this.size[0]), Math.max(INITIAL_NODE_HEIGHT, this.size[1])]);
         });
-    },
-});
-
-// The source toggle only matters when both inputs are linked.
-function syncBboxConverter(node) {
-    const widget = findWidget(node, "use_bboxes");
-    if (!widget) return;
-    const linked = (name) => node.inputs?.find((input) => input.name === name)?.link != null;
-    const show = linked("layout_json") && linked("bboxes");
-    if (show === !isWidgetHidden(widget)) return;
-    if (show) showWidget(widget);
-    else hideWidget(widget);
-    node.setSize([node.size[0], node.computeSize()[1]]);
-    node.setDirtyCanvas(true, true);
-}
-
-app.registerExtension({
-    name: "PromptManager.BboxConverter",
-    async beforeRegisterNodeDef(nodeType, nodeData) {
-        if (nodeData.name !== "BboxConverter") return;
-        for (const method of ["onNodeCreated", "onConfigure", "onConnectionsChange"]) {
-            chainCallback(nodeType.prototype, method, function () {
-                syncBboxConverter(this);
-            });
-        }
     },
 });

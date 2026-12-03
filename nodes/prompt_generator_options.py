@@ -158,7 +158,7 @@ class PromptGenOptions:
             }
         }
 
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Generator"
     DESCRIPTION = "Configure LLM model, sampling parameters, and system prompt for the Prompt Generator."
     RETURN_TYPES = ("OPTIONS",)
     RETURN_NAMES = ("options",)

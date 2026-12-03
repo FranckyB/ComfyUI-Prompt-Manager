@@ -15,7 +15,7 @@ class PromptGeneratorKillSwitch:
     RETURN_TYPES = ("*",)
     RETURN_NAMES = ("value",)
     FUNCTION = "pass_and_kill"
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Generator"
     DESCRIPTION = "Pass-through any value and stop Prompt Generator's llama.cpp server."
 
     @classmethod

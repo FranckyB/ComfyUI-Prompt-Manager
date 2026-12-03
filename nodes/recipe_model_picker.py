@@ -147,7 +147,7 @@ class RecipeModelPicker:
     RETURN_TYPES = ("ANY",)
     RETURN_NAMES = ("model_data",)
     FUNCTION = "pick"
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Recipe"
     DESCRIPTION = "Builder-style Type/Model/VAE/CLIP selector that outputs model_data for Recipe Relay."
 
     def pick(self, type, model, vae, clip):

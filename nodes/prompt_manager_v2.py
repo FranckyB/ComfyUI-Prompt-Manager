@@ -141,7 +141,7 @@ def _with_trigger_words(prompt, words):
 
 
 class PromptManagerV2:
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Prompts"
     DESCRIPTION = "A saved prompt, typed or from the prompt input, with its LoRA stacks and trigger words. LoRA stacks go out as a plain LoRA stack when one slot has LoRAs, as a multi LoRA stack when several do."
 
     @classmethod

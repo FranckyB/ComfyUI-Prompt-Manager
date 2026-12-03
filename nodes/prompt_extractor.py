@@ -3977,7 +3977,7 @@ class PromptExtractor:
             },
         }
 
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Extract"
     DESCRIPTION = "Extract prompts, LoRA configurations, and model paths from images, videos, and workflow files."
     RETURN_TYPES = ("STRING", "STRING", "LORA_STACK", "LORA_STACK", "IMAGE")
     RETURN_NAMES = ("positive_prompt", "negative_prompt", "lora_stack_a", "lora_stack_b", "image")
@@ -4788,7 +4788,7 @@ class WorkflowExtractor:
             },
         }
 
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Extract"
     DESCRIPTION = "Extract workflow data from images, videos, and workflow files. Simplified version for RecipeBuilder."
     RETURN_TYPES = ("IMAGE", "MANAGER_DATA")
     RETURN_NAMES = ("image", "manager_data")

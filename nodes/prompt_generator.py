@@ -1422,7 +1422,7 @@ class PromptGenerator:
             },
         }
 
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Generator"
     DESCRIPTION = "Generate or enhance prompts with ComfyUI's own text encoders, or with a local llama.cpp model."
     RETURN_TYPES = ("STRING", "STRING")
     RETURN_NAMES = ("output", "thoughts")

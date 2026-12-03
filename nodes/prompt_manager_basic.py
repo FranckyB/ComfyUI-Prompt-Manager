@@ -48,7 +48,7 @@ class PromptManager:
             }
         }
 
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Prompts"
     DESCRIPTION = "Simple prompt manager for saving and loading prompts by category. Prompt-only, no LoRA support."
     RETURN_TYPES = ("STRING",)
     RETURN_NAMES = ("prompt",)

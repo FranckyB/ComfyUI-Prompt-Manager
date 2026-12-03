@@ -61,7 +61,7 @@ class LibraryManager(PromptManagerAdvanced):
             },
         }
 
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Prompts"
     DESCRIPTION = "Library Manager: save and reload manager_data from Prompt Manager, Recipe nodes, Prompt Composer and Prompt Layout Builder, with optional thumbnail image input."
     RETURN_TYPES = ("MANAGER_DATA",)
     RETURN_NAMES = ("manager_data",)

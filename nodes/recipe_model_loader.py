@@ -311,7 +311,7 @@ def _load_clip_by_names(clip_names, clip_type=""):
 # =========================================================
 
 class WorkflowModelLoader:
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Recipe"
     RETURN_TYPES = ("MODEL", "CLIP", "VAE")
     RETURN_NAMES = ("model", "clip", "vae")
     FUNCTION = "get_model"

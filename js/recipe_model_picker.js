@@ -5,6 +5,8 @@
  * and emits a single model_data payload for Recipe Relay.
  */
 import { app } from "../../scripts/app.js";
+import { mountCard } from "./fbui/card.js";
+import { hideInputsInDef } from "./fbui/widgets.js";
 
 const DEFAULT_ASSET = "(Default)";
 const DEFAULT_FAMILY = "sdxl";
@@ -95,13 +97,26 @@ async function reloadPickerLists(node) {
     app.graph.setDirtyCanvas(true, true);
 }
 
+const ROWS = [
+    { widget: "type", label: "Type", kind: "select" },
+    { widget: "model", label: "Model", kind: "select" },
+    { widget: "vae", label: "VAE", kind: "select" },
+    { widget: "clip", label: "CLIP", kind: "select" },
+];
+
 app.registerExtension({
     name: "prompt-manager.recipe-model-picker",
+    beforeRegisterNodeDef(nodeType, nodeData) {
+        if (nodeData.name !== "RecipeModelPicker") return;
+        hideInputsInDef(nodeData, ROWS.map((row) => row.widget));
+    },
     async nodeCreated(node) {
         if (node.comfyClass !== "RecipeModelPicker") return;
 
         const typeWidget = getWidget(node, "type");
         if (!typeWidget) return;
+        // The lists follow the type: the card's dropdowns re-read them on each widget callback.
+        mountCard(node, { minWidth: 280, rows: ROWS });
 
         const originalTypeCallback = typeWidget.callback;
         typeWidget.callback = async function wrappedTypeCallback(value) {

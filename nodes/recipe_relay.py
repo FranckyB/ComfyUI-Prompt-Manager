@@ -276,7 +276,7 @@ class WorkflowRelay:
         "ckpt_name", "unet_name", "vae_name", "clip_name",
     )
     FUNCTION = "unpack"
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Recipe"
     DESCRIPTION = (
         "Pure passthrough bridge node. Unpacks recipe_data into individual "
         "typed outputs. Slot runtime objects are cached on the selected model block."

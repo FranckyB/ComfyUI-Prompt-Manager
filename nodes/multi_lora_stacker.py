@@ -168,11 +168,25 @@ def _widget_entries(stack):
     return entries
 
 
+def _merge_stacks(incoming, own):
+    """The connected stack, then the node's own: a LoRA in both keeps the node's
+    strengths, in the connected stack's place, so it is applied once."""
+    merged = list(incoming)
+    index = {path: i for i, (path, _model, _clip) in reversed(list(enumerate(merged)))}
+    for entry in own:
+        if entry[0] in index:
+            merged[index[entry[0]]] = entry
+        else:
+            index[entry[0]] = len(merged)
+            merged.append(entry)
+    return merged
+
+
 class MultiLoraStackerLM:
     """Multi-slot LoRA stacker with per-slot and combined stack outputs."""
 
-    NAME = "Multi Lora Stacker (LoraManager)"
-    CATEGORY = "Prompt Manager"
+    NAME = "Multi LoRA Stacker"
+    CATEGORY = "Prompt Manager/LoRA"
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -193,10 +207,10 @@ class MultiLoraStackerLM:
                 }),
                 "replace_from_input": ("BOOLEAN", {
                     "default": False,
-                    "tooltip": "When on, a run replaces the stacks shown here with the connected multi_lora_stack.",
+                    "tooltip": "On: a run replaces the stacks shown here with the connected multi_lora_stack. Off: the connected stacks are merged with these (connected first).",
                 }),
                 "multi_lora_stack": ("MULTI_LORA_STACK", {
-                    "tooltip": "The same multi_lora_stack this node outputs. With Replace on, a run copies it into the stacks.",
+                    "tooltip": "A multi_lora_stack to add: merged with the stacks here, or with Replace Stacks on, copied into them.",
                 }),
             },
         }
@@ -207,8 +221,8 @@ class MultiLoraStackerLM:
     DESCRIPTION = (
         "Multi-slot LoRA stacker with a visual 4-panel UI (A / B / C / D). "
         "Outputs one MULTI_LORA_STACK payload plus one combined LORA_STACK "
-        "containing A+B+C+D in order. With Replace on, a connected multi_lora_stack "
-        "replaces the stacks shown on the node."
+        "containing A+B+C+D in order. A connected multi_lora_stack is merged with "
+        "the stacks shown, or with Replace Stacks on, replaces them."
     )
 
     def stack_multi(
@@ -239,6 +253,13 @@ class MultiLoraStackerLM:
             count = max(1, min(4, int(stack_count or 2)))
             slot_stacks = [stack_a, stack_b, stack_c, stack_d]
             slot_triggers = [triggers_a, triggers_b, triggers_c, triggers_d]
+            if multi_lora_stack is not None:
+                incoming = normalize_lora_slots(multi_lora_stack, "a")
+                slot_stacks = [_merge_stacks(incoming[slot], own) for slot, own in zip("abcd", slot_stacks)]
+                # A stack only the input fills still counts.
+                occupied = [index for index, stack in enumerate(slot_stacks) if stack]
+                if occupied:
+                    count = max(count, occupied[-1] + 1)
         slot_keys = ["a", "b", "c", "d"]
 
         multi_lora_stack = {}
@@ -263,7 +284,7 @@ class MultiLoraCombine:
     """Combine optional multi stack + optional A/B/C/D stacks into one MULTI_LORA_STACK."""
 
     NAME = "Multi LoRA Combine"
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/LoRA"
     DEPRECATED = True
 
     @classmethod
@@ -329,7 +350,7 @@ class MultiLoraSplitter:
     """Split one MULTI_LORA_STACK payload into A/B/C/D LORA_STACK outputs."""
 
     NAME = "Multi LoRA Splitter"
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/LoRA"
     DEPRECATED = True
 
     @classmethod
@@ -357,7 +378,7 @@ class MultiLoraRelay:
     """LoRA stacks in and out as one set of slots A-D and as four plain stacks: a stack wired to a slot is appended
     to it, so the node combines and splits, and passes through on both ends like Recipe Relay."""
 
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/LoRA"
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -382,50 +403,3 @@ class MultiLoraRelay:
         added = {"a": lora_stack_a, "b": lora_stack_b, "c": lora_stack_c, "d": lora_stack_d}
         out = {slot: incoming[slot] + coerce_lora_stack(added[slot]) for slot in "abcd"}
         return (out, out["a"], out["b"], out["c"], out["d"])
-
-
-class LoraStackCombine:
-    """Combine up to four LORA_STACK inputs into one merged LORA_STACK output."""
-
-    NAME = "LoRA Stack Combine"
-    CATEGORY = "Prompt Manager"
-
-    @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {},
-            "optional": {
-                "lora_stack_a": ("LORA_STACK", {
-                    "tooltip": "Optional LORA_STACK to append first.",
-                }),
-                "lora_stack_b": ("LORA_STACK", {
-                    "tooltip": "Optional LORA_STACK to append second.",
-                }),
-                "lora_stack_c": ("LORA_STACK", {
-                    "tooltip": "Optional LORA_STACK to append third.",
-                }),
-                "lora_stack_d": ("LORA_STACK", {
-                    "tooltip": "Optional LORA_STACK to append fourth.",
-                }),
-            },
-        }
-
-    RETURN_TYPES = ("LORA_STACK",)
-    RETURN_NAMES = ("lora_stack",)
-    FUNCTION = "combine_lora_stacks"
-    DESCRIPTION = "Combine up to four LORA_STACK inputs into one LORA_STACK output."
-
-    def combine_lora_stacks(
-        self,
-        lora_stack_a=None,
-        lora_stack_b=None,
-        lora_stack_c=None,
-        lora_stack_d=None,
-        **kwargs,
-    ):
-        merged = []
-        merged.extend(coerce_lora_stack(lora_stack_a))
-        merged.extend(coerce_lora_stack(lora_stack_b))
-        merged.extend(coerce_lora_stack(lora_stack_c))
-        merged.extend(coerce_lora_stack(lora_stack_d))
-        return (merged,)

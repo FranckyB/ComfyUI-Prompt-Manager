@@ -2,6 +2,8 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { PM_UI_PALETTE as UI } from "./ui_palette.js";
 import { setPromptTextLocked } from "./prompt_text_lock.js";
+import { button as kitButton, ICONS } from "./fbui/controls.js";
+import { ensureKitCss, FONT } from "./fbui/theme.js";
 import {
     configurePromptBrowserDeps,
     showThumbnailBrowser,
@@ -9048,14 +9050,14 @@ function createPromptSelectorWidget(node) {
         }
     }
 
-    // Create custom selector container
+    // The prompt as a lit button that opens the library, ‹ › stepping
+    // through it: the suite's look, as Prompt Manager's prompt bar.
+    ensureKitCss();
     const container = document.createElement("div");
     container.style.cssText = `
         display: flex;
         align-items: center;
-        gap: 0;
-        background: #1a1a1a;
-        border-radius: 6px;
+        gap: 6px;
         overflow: visible;
         height: 26px;
         margin: 0;
@@ -9070,52 +9072,12 @@ function createPromptSelectorWidget(node) {
     // Forward wheel events to canvas for zooming
     forwardWheelToCanvas(container);
 
-    // Left arrow button
-    const leftArrow = document.createElement("button");
-    leftArrow.textContent = "◀";
-    leftArrow.style.cssText = `
-        background: #2a2a2a;
-        border: none;
-        color: #888;
-        padding: 0 10px;
-        height: 100%;
-        cursor: pointer;
-        font-size: 12px;
-        transition: all 0.15s ease;
-    `;
-    leftArrow.onmouseover = () => {
-        leftArrow.style.background = '#3a3a3a';
-        leftArrow.style.color = '#fff';
-    };
-    leftArrow.onmouseout = () => {
-        leftArrow.style.background = '#2a2a2a';
-        leftArrow.style.color = '#888';
-    };
+    const leftArrow = kitButton("", { icon: ICONS.chevronLeft, title: "Previous prompt" });
 
-    // Center name display (clickable to open browser)
+    // Name display (clickable to open browser)
     const nameDisplay = document.createElement("div");
-    nameDisplay.style.cssText = `
-        flex: 1;
-        text-align: center;
-        color: #dbeafe;
-        font-size: 15px;
-        padding: 0 10px;
-        cursor: pointer;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        background: rgba(56, 130, 246, 0.22);
-        border: 1px solid rgba(56, 130, 246, 0.85);
-        border-radius: 4px;
-        height: 100%;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        transition: background 0.15s ease;
-        box-sizing: border-box;
-    `;
-    nameDisplay.onmouseover = () => nameDisplay.style.background = 'rgba(56, 130, 246, 0.32)';
-    nameDisplay.onmouseout = () => nameDisplay.style.background = 'rgba(56, 130, 246, 0.22)';
+    nameDisplay.className = "fbui-btn primary";
+    nameDisplay.style.cssText = `flex:1 1 0;min-width:0;display:block;padding:0 10px;text-align:left;font:500 12px/24px ${FONT};overflow:hidden;text-overflow:ellipsis;white-space:nowrap`;
 
     // Thumbnail preview tooltip (screen-fixed, not affected by canvas zoom)
     const thumbnailPreview = document.createElement("div");
@@ -9203,30 +9165,10 @@ function createPromptSelectorWidget(node) {
         }
     };
 
-    // Right arrow button
-    const rightArrow = document.createElement("button");
-    rightArrow.textContent = "▶";
-    rightArrow.style.cssText = `
-        background: #2a2a2a;
-        border: none;
-        color: #888;
-        padding: 0 10px;
-        height: 100%;
-        cursor: pointer;
-        font-size: 12px;
-        transition: all 0.15s ease;
-    `;
-    rightArrow.onmouseover = () => {
-        rightArrow.style.background = '#3a3a3a';
-        rightArrow.style.color = '#fff';
-    };
-    rightArrow.onmouseout = () => {
-        rightArrow.style.background = '#2a2a2a';
-        rightArrow.style.color = '#888';
-    };
+    const rightArrow = kitButton("", { icon: ICONS.chevronRight, title: "Next prompt" });
 
-    container.appendChild(leftArrow);
     container.appendChild(nameDisplay);
+    container.appendChild(leftArrow);
     container.appendChild(rightArrow);
 
     // Update display function - show CATEGORY : PROMPT with optional NSFW label
