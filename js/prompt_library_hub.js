@@ -375,7 +375,6 @@ async function browseLibrary(library) {
             endpointPrefix: SYSTEM_PROMPTS_ENDPOINT_PREFIX,
             loadPromptsFn: loadSystemPrompts,
             promptOnly: true,
-            allowMultiSelect: false,
             editMode: true,
         });
     } else if (library.store === "composer") {
@@ -385,7 +384,6 @@ async function browseLibrary(library) {
             loadPromptsFn: loadComposerPrompts,
             preferenceScope: "composer",
             promptOnly: true,
-            allowMultiSelect: false,
             editMode: true,
         });
     } else {
@@ -394,7 +392,6 @@ async function browseLibrary(library) {
             loadPromptsFn: loadManagerPrompts,
             contentFilter: "all",
             filterEmptyCategories: true,
-            allowMultiSelect: false,
             editMode: true,
         });
     }

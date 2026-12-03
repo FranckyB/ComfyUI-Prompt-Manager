@@ -1454,7 +1454,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
     const selectTitle = typeof options?.title === "string" ? options.title : null;
     const multiSelect = options?.multiSelect === true;
     const allowMultiSelect = options?.allowMultiSelect !== false;
-    const supportsMultiSelect = mode !== "save" && allowMultiSelect;
+    const supportsMultiSelect = allowMultiSelect;
     const startInMultiSelect = multiSelect && options?.startInMultiSelect !== false;
     const multiCategorySelect = multiSelect && options?.multiCategorySelect === true;
     const clearSelectionOnCategorySwitch = options?.clearSelectionOnCategorySwitch === true;
@@ -1487,6 +1487,10 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
     const contentFilterCycle = Array.isArray(options?.contentFilterCycle) ? options.contentFilterCycle : null;
     const onContentFilterChange = typeof options?.onContentFilterChange === "function" ? options.onContentFilterChange : null;
     const useComposerMultiSelectActions = multiSelectActionMode === "composer-add";
+    // Composer keeps a latched Multi mode. Everywhere else, Ctrl and Shift are
+    // the only way to add to the selection; a plain click selects that prompt alone.
+    const stickyMultiSelect = startInMultiSelect || useComposerMultiSelectActions;
+    const explorerMulti = supportsMultiSelect && !stickyMultiSelect;
     const rememberedEditMode = sessionBrowserEditMode.has(browserPrefScope)
         ? sessionBrowserEditMode.get(browserPrefScope) === true
         : null;
@@ -1955,7 +1959,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             updateFooterText();
             updateSelectionToolbar();
         };
-        if (supportsMultiSelect) {
+        if (stickyMultiSelect) {
             multiSelectBtn = button("Multi", { icon: ICONS.check });
             updateMultiSelectBtn = () => {
                 multiSelectBtn.classList.toggle("on", multiSelectMode);
@@ -1970,7 +1974,8 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 renderContent(searchInput.value);
             };
             updateMultiSelectBtn();
-
+        }
+        if (supportsMultiSelect) {
             enableMultiSelect = (options = null) => {
                 if (multiSelectMode) return;
                 multiSelectMode = true;
@@ -3559,7 +3564,45 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             return "single";
         };
 
-        const isMultiSelectActive = () => supportsMultiSelect && multiSelectMode;
+        // File-explorer selection. Shift selects the range from the anchor.
+        // Ctrl toggles one prompt and leaves the rest selected. The set stays
+        // until a click without those keys replaces it with one prompt.
+        const applyExplorerSelect = (promptName, filteredPrompts, event) => {
+            const promptList = Array.isArray(filteredPrompts) ? filteredPrompts : [];
+            const withCtrl = Boolean(event?.ctrlKey || event?.metaKey);
+            const anchorIndex = promptList.indexOf(multiSelectAnchorName);
+            const targetIndex = promptList.indexOf(promptName);
+            if (event?.shiftKey && anchorIndex >= 0 && targetIndex >= 0) {
+                if (!withCtrl) selectedNames.clear();
+                const start = Math.min(anchorIndex, targetIndex);
+                const end = Math.max(anchorIndex, targetIndex);
+                for (let i = start; i <= end; i++) selectedNames.add(promptList[i]);
+            } else {
+                if (selectedNames.size === 0 && currentPrompt && currentPromptCategory === selectedCategory) {
+                    selectedNames.add(currentPrompt);
+                }
+                if (selectedNames.has(promptName)) {
+                    if (selectedNames.size > 1) selectedNames.delete(promptName);
+                } else {
+                    selectedNames.add(promptName);
+                }
+                multiSelectAnchorName = promptName;
+            }
+            if (multiCategorySelect && selectedCategory) {
+                selectedByCategory[selectedCategory] = selectedNames;
+            }
+            if (selectedNames.size === 1) {
+                setCurrentPromptSelection(Array.from(selectedNames)[0]);
+            }
+            updateSelectButton();
+        };
+
+        const isMultiSelectActive = () => stickyMultiSelect && multiSelectMode;
+        const promptIsChosen = (promptName) => {
+            if (isMultiSelectActive()) return selectedNames.has(promptName);
+            if (explorerMulti && selectedNames.size > 1) return selectedNames.has(promptName);
+            return promptName === currentPrompt && selectedCategory === currentPromptCategory;
+        };
 
         const showMultiPromptContextMenu = (e, promptNames) => {
             const items = [];
@@ -3667,7 +3710,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
         // Shared right-click handler for prompt items (works in both grid and list view)
         const promptContextMenu = (e, promptName) => {
             e.preventDefault();
-            if (isMultiSelectActive() && selectedNames.size > 1 && selectedNames.has(promptName)) {
+            if ((isMultiSelectActive() || explorerMulti) && selectedNames.size > 1 && selectedNames.has(promptName)) {
                 showMultiPromptContextMenu(e, selectedNames);
                 return;
             }
@@ -3753,7 +3796,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             filteredPrompts.forEach(promptName => {
                 const promptData = getCategoryPromptEntry(categoryPrompts, promptName, endpointPrefix);
                 const thumbnail = promptData?.thumbnail || DEFAULT_THUMBNAIL;
-                const isSelected = isMultiSelectActive() ? selectedNames.has(promptName) : (promptName === currentPrompt && selectedCategory === currentPromptCategory);
+                const isSelected = promptIsChosen(promptName);
                 const isNSFW = promptData?.nsfw === true || isCategoryNSFW(selectedCategory);
                 const rawWorkflowData = promptData?.workflow_data;
                 const hasWorkflowData = !promptOnly && (
@@ -3799,6 +3842,15 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 card.appendChild(nameLabel);
 
                 card.onclick = async (e) => {
+                    if (explorerMulti && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+                        applyExplorerSelect(promptName, filteredPrompts, e);
+                        if (editMode && editPanel && !saveUsesEditPanel && selectedNames.size === 1) {
+                            editPanel.loadPrompt(selectedCategory, Array.from(selectedNames)[0]);
+                        }
+                        updateFooterText();
+                        renderContent(searchInput.value);
+                        return;
+                    }
                     if (supportsMultiSelect && (e.shiftKey || e.ctrlKey || e.metaKey)) {
                         enableMultiSelect({ preserveCurrentSelection: true });
                         applyMultiSelectInteraction(promptName, filteredPrompts, e);
@@ -4125,7 +4177,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             filteredPrompts.forEach(promptName => {
                 const promptData = getCategoryPromptEntry(categoryPrompts, promptName, endpointPrefix);
                 const thumbnail = promptData?.thumbnail || DEFAULT_THUMBNAIL;
-                const isSelected = isMultiSelectActive() ? selectedNames.has(promptName) : (promptName === currentPrompt && selectedCategory === currentPromptCategory);
+                const isSelected = promptIsChosen(promptName);
                 const isNSFW = promptData?.nsfw === true || isCategoryNSFW(selectedCategory);
                 const rawWorkflowData = promptData?.workflow_data;
                 const hasWorkflowData = !promptOnly && (
@@ -4251,6 +4303,15 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 }
 
                 row.onclick = async (e) => {
+                    if (explorerMulti && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+                        applyExplorerSelect(promptName, filteredPrompts, e);
+                        if (editMode && editPanel && !saveUsesEditPanel && selectedNames.size === 1) {
+                            editPanel.loadPrompt(selectedCategory, Array.from(selectedNames)[0]);
+                        }
+                        updateFooterText();
+                        renderContent(searchInput.value);
+                        return;
+                    }
                     if (supportsMultiSelect && (e.shiftKey || e.ctrlKey || e.metaKey)) {
                         enableMultiSelect({ preserveCurrentSelection: true });
                         applyMultiSelectInteraction(promptName, filteredPrompts, e);
@@ -4792,7 +4853,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             }
             saveBar.appendChild(cancelSaveButton);
             saveBar.appendChild(saveActionButton);
-        } else if (supportsMultiSelect) {
+        } else if (stickyMultiSelect) {
             saveBar.style.cssText = `
                 display: flex;
                 gap: 8px;
@@ -4932,7 +4993,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             updateSelectionToolbar();
         }
 
-        if (mode === "save" || supportsMultiSelect) {
+        if (mode === "save" || stickyMultiSelect) {
             footer.appendChild(saveBar);
         }
 
@@ -4945,15 +5006,22 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
         footer.appendChild(footerHint);
 
         updateFooterText = () => {
-            footerHint.textContent = mode === "save"
-                ? "Right-click a prompt or category for more options (thumbnails, NSFW, delete). Single-click fills name; double-click replaces."
-                : ((supportsMultiSelect && multiSelectMode)
-                    ? (multiCategorySelect
-                        ? "Multi-select is ON. Select prompts across categories. Shift+click for range selection. Right-click selected prompts for batch actions."
-                        : "Multi-select is ON. Click prompts to select/deselect, Shift+click for range selection, and right-click selected prompts for batch actions.")
-                    : (requireDoubleClickToSelect
-                        ? "Click a prompt to select it. Double-click it to send it. Right-click a prompt or category for more options."
-                        : "Right-click a prompt or category for more options (thumbnails, NSFW, delete). Turn Multi on for batch actions."));
+            const explorerHint = selectedNames.size > 1
+                ? "Several prompts are selected. Ctrl+click adds or removes, Shift+click selects a range. Click without Ctrl or Shift to select one. Right-click the selection to move or delete."
+                : "Ctrl+click adds or removes a prompt, Shift+click selects a range. A click without Ctrl or Shift selects that prompt alone. Right-click several selected prompts to move or delete.";
+            footerHint.textContent = explorerMulti
+                ? (mode === "save" ? `${explorerHint} Double-click replaces the saved prompt.` : explorerHint)
+                : (mode === "save"
+                    ? ((supportsMultiSelect && multiSelectMode)
+                        ? "Multi-select is on. Click to select, Shift+click for a range, and right-click the selection to move or delete."
+                        : "Right-click a prompt or category for more options (thumbnails, NSFW, delete). Single-click fills the name; double-click replaces.")
+                    : ((supportsMultiSelect && multiSelectMode)
+                        ? (multiCategorySelect
+                            ? "Multi-select is ON. Select prompts across categories. Shift+click for range selection. Right-click selected prompts for batch actions."
+                            : "Multi-select is ON. Click prompts to select/deselect, Shift+click for range selection, and right-click selected prompts for batch actions.")
+                        : (requireDoubleClickToSelect
+                            ? "Click a prompt to select it. Double-click it to send it. Right-click a prompt or category for more options."
+                            : "Right-click a prompt or category for more options (thumbnails, NSFW, delete).")));
         };
         updateFooterText();
 

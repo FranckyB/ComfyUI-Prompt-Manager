@@ -439,7 +439,6 @@ async function pickComposerPrompt(node) {
         promptOnly: true,
         loadPromptsFn: loadComposerPrompts,
         preferenceScope: "composer",
-        allowMultiSelect: false,
     });
     const entry = selection?.prompt ? getComposerEntry(node, selection.category, selection.prompt) : null;
     if (!entry || !state.state.boxes[index]) return;

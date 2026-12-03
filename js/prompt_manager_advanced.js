@@ -9493,7 +9493,6 @@ function createPromptSelectorWidget(node) {
                 filterEmptyCategories: true,
                 showAllCategoriesToggle: true,
                 ...getManagerFilterControl(node),
-                allowMultiSelect: false,
             });
 
             if (selection) {

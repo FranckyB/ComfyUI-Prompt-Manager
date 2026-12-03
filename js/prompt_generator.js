@@ -104,7 +104,6 @@ async function pickSystemPrompt(node, direction) {
                 loadPromptsFn: () => loadSystemPrompts(node),
                 preferenceScope: "system",
                 promptOnly: true,
-                allowMultiSelect: false,
             });
             if (selection?.prompt) pg.card.setWidget("system_prompt", `${selection.category} / ${selection.prompt}`);
         }
@@ -284,7 +283,6 @@ async function browseLibraryPrompt(node) {
             preferenceScope: "manager",
             filterEmptyCategories: true,
             showAllCategoriesToggle: true,
-            allowMultiSelect: false,
             // One click loads the prompt. Edit mode would take the first click
             // for the side panel and only return the prompt on a second click.
             allowEditMode: false,

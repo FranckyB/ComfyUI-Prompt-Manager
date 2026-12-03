@@ -33,6 +33,7 @@ from ..py.model_manager import get_local_models, get_model_path, is_model_local,
 # ComfyUI interrupt helper
 import comfy.model_management
 import comfy.sd
+import comfy.utils
 
 # Try to import preferences cache, fallback to empty dict if not available
 try:
@@ -48,6 +49,18 @@ _current_gpu_device = None
 _job_handle = None
 _close_llama_on_exit = True
 _model_default_params = None
+# Thinking runs that outgrow Max length or Context keep the size that worked
+# until ComfyUI restarts. The node's own values are left as the user set them.
+_session_thinking_context = None
+_session_thinking_max_length = None
+_THINKING_LIMIT = 32768
+_THINKING_BUMPS = 4
+
+
+def _next_thinking_limit(value):
+    value = int(value)
+    nxt = min(_THINKING_LIMIT, max(value * 2, value + 2048))
+    return nxt if nxt > value else value
 
 class PromptGeneratorStartupError(RuntimeError):
     def __init__(self, message, show_everything_in_console=False):
@@ -370,6 +383,22 @@ def _system_prompt_choices():
     entries = _load_system_prompt_entries()
     labels = sorted(entries.keys(), key=lambda s: s.lower())
     return labels or ["Image / Enhance Prompt"]
+
+
+# Image tokens grow with pixels (Qwen: one per 32x32), and the native engine
+# would otherwise take pictures at full size. 1 MP is plenty to describe one.
+MAX_PICTURE_PIXELS = 1024 * 1024
+
+
+def _fit_picture(picture):
+    """A [1, H, W, C] picture scaled down to at most 1 megapixel."""
+    height, width = picture.shape[1], picture.shape[2]
+    if height * width <= MAX_PICTURE_PIXELS:
+        return picture
+    scale = (MAX_PICTURE_PIXELS / (height * width)) ** 0.5
+    new_width, new_height = max(1, round(width * scale)), max(1, round(height * scale))
+    print_pg("Image         :", f"{width}x{height} -> {new_width}x{new_height} (1 MP)")
+    return comfy.utils.common_upscale(picture.movedim(-1, 1), new_width, new_height, "lanczos", "disabled").movedim(1, -1)
 
 
 def _default_system_prompt():
@@ -1915,7 +1944,7 @@ class PromptGenerator:
 
     def convert_prompt(self, seed: int, system_prompt="Image / Enhance Prompt", prompt="", images=None, format_as_json=False, enable_thinking=True, stop_server_after=True, clear_vram_on_run=True, options=None, model="(use default)", engine="llama", text_encoder="", **kwargs) -> str:
         """Convert prompt with a native text encoder, or a llama.cpp server."""
-        global _current_model
+        global _current_model, _session_thinking_context
         native = engine == "native"
 
         # A model selected on the base node overrides the Options node's model.
@@ -1947,7 +1976,7 @@ class PromptGenerator:
         if images is None:
             images = kwargs.get("image")
         # A batch is read as that many separate pictures.
-        pictures = [images[i:i + 1] for i in range(images.shape[0])] if images is not None else []
+        pictures = [_fit_picture(images[i:i + 1]) for i in range(images.shape[0])] if images is not None else []
         has_image = bool(pictures)
         has_prompt = bool(str(prompt or "").strip())
         use_vision_model = has_image
@@ -2088,7 +2117,7 @@ class PromptGenerator:
                 for key in ["image2", "image3", "image4", "image5"]:
                     img = options.get(key, None)
                     if img is not None:
-                        images.extend(img[i:i + 1] for i in range(img.shape[0]))
+                        images.extend(_fit_picture(img[i:i + 1]) for i in range(img.shape[0]))
 
             if not images:
                 error_msg = "Error: An image-dependent prompt was selected but no image is connected. Please connect an image or pick a text-only system prompt."
@@ -2097,7 +2126,12 @@ class PromptGenerator:
 
         # If the current model is not the one we want, or server is not running, restart
         # Also restart if context_size or gpu_device has changed (llama.cpp only)
-        context_size = options.get("context_size", get_default_context_size()) if options else get_default_context_size()
+        requested_context = int(options.get("context_size", get_default_context_size()) if options else get_default_context_size())
+        context_size = requested_context
+        if enable_thinking and _session_thinking_context and int(_session_thinking_context) > context_size:
+            context_size = int(_session_thinking_context)
+            print_pg("Context:", f"Thinking keeps {context_size} from earlier in this session.")
+        context_bumps = 0
         gpu_device = options.get("gpu_device") if options else None
 
         if _current_model != model_to_use or _current_context_size != context_size or _current_gpu_device != gpu_device or not self.is_server_alive():
@@ -2118,28 +2152,13 @@ class PromptGenerator:
         # If in vision mode, encode images for the request
         if use_vision_model:
             image_contents = []
-            for idx, img_tensor_batch in enumerate(images):
+            for img_tensor_batch in images:
                 # ComfyUI images are in format (batch, height, width, channels) with values 0-1
                 img_tensor = img_tensor_batch[0]  # Get first image from batch
                 img_np = (img_tensor.cpu().numpy() * 255).astype(np.uint8)
                 pil_image = Image.fromarray(img_np)
 
-                # Resize to ~2 megapixels if larger (to reduce context usage)
-                width, height = pil_image.size
-                total_pixels = width * height
-                max_pixels = 2000000  # 2 megapixels
-
-                if total_pixels > max_pixels:
-                    # Calculate scaling factor to get ~2 megapixels
-                    scale = (max_pixels / total_pixels) ** 0.5
-                    new_width = int(width * scale)
-                    new_height = int(height * scale)
-                    print_pg(f"Resizing image {idx + 1} from {width}x{height} to {new_width}x{new_height} (~2MP)")
-                    pil_image = pil_image.resize((new_width, new_height), Image.Resampling.LANCZOS)
-                else:
-                    print_pg(f"Image {idx + 1} size is {width}x{height}, no resizing needed")
-
-                # Encode to base64
+                # Encode to base64 (already at most 1 MP: _fit_picture)
                 buffered = BytesIO()
                 pil_image.save(buffered, format="PNG")
                 img_base64 = base64.b64encode(buffered.getvalue()).decode('utf-8')
@@ -2191,126 +2210,171 @@ class PromptGenerator:
                 print_pg(f"{param}:", f"{payload[param]}")
             print_pg("\nSYSTEM PROMPT:\n", f"{system_prompt}")
             print_pg("\nUSER PROMPT:\n", f"{user_content}")
+
+        def grow_thinking_context(reason):
+            nonlocal context_size, context_bumps
+            global _session_thinking_context
+            nxt = _next_thinking_limit(context_size)
+            if not enable_thinking or nxt <= context_size or context_bumps >= _THINKING_BUMPS:
+                return False
+            context_bumps += 1
+            print_pg("Context:", f"{reason} ({context_size}). Retrying at {nxt}.", YELLOW)
+            context_size = nxt
+            _session_thinking_context = nxt
+            self.stop_server()
+            success, error_msg = self.start_server(model_to_use, context_size, use_vision_model, gpu_device, clear_vram_on_run=clear_vram_on_run, show_everything_in_console=show_everything_in_console)
+            if not success:
+                raise PromptGeneratorStartupError(error_msg, show_everything_in_console=show_everything_in_console)
+            print_pg("Context:", f"Using {context_size} for the rest of this session.")
+            return True
+
         try:
-            response = requests.post(
-                full_url,
-                json=payload,
-                timeout=120,
-                stream=True  # Always stream for proper response handling
-            )
+            while True:
+                response = requests.post(
+                    full_url,
+                    json=payload,
+                    timeout=120,
+                    stream=True  # Always stream for proper response handling
+                )
 
-            # Handle 500 server error by restarting server and retrying once
-            if response.status_code == 500:
-                print_pg("Error:", "Server error 500, restarting server and retrying...", RED)
-                self.stop_server()
-                success, error_msg = self.start_server(model_to_use, context_size, use_vision_model, gpu_device, clear_vram_on_run=clear_vram_on_run, show_everything_in_console=show_everything_in_console)
-                if success:
-                    response = requests.post(
-                        full_url,
-                        json=payload,
-                        timeout=120,
-                        stream=True
-                    )
-                else:
-                    raise RuntimeError(error_msg)
+                # Handle 500 server error by restarting server and retrying once
+                if response.status_code == 500:
+                    print_pg("Error:", "Server error 500, restarting server and retrying...", RED)
+                    self.stop_server()
+                    success, error_msg = self.start_server(model_to_use, context_size, use_vision_model, gpu_device, clear_vram_on_run=clear_vram_on_run, show_everything_in_console=show_everything_in_console)
+                    if success:
+                        response = requests.post(
+                            full_url,
+                            json=payload,
+                            timeout=120,
+                            stream=True
+                        )
+                    else:
+                        raise RuntimeError(error_msg)
 
-            response.raise_for_status()
-
-            # Handle streaming response (always streamed now)
-            full_response = ""
-            thinking_content = ""
-            usage_stats = None
-
-            # Streaming output to console in real-time if enabled
-            first_thinking = True
-            first_content = True
-            for line in response.iter_lines():
-                # Check for user interrupt from ComfyUI
-                try:
-                    comfy.model_management.throw_exception_if_processing_interrupted()
-                except Exception:
-                    # Close response and propagate interrupt
+                if response.status_code == 400 and enable_thinking:
+                    body = ""
                     try:
-                        response.close()
+                        body = response.text or ""
                     except Exception:
-                        pass
-                    raise
-                if line:
-                    line = line.decode('utf-8')
-                    if line.startswith('data: '):
-                        data = line[6:]  # Remove 'data: ' prefix
-                        if data == '[DONE]':
-                            break
+                        body = ""
+                    folded = body.lower()
+                    if any(word in folded for word in ("context", "n_ctx", "exceed", "max tokens")):
                         try:
-                            chunk = json.loads(data)
-
-                            # Extract usage if present (usually in final chunk)
-                            if "usage" in chunk:
-                                usage_stats = chunk["usage"]
-
-                            if 'choices' in chunk and len(chunk['choices']) > 0:
-                                delta = chunk['choices'][0].get('delta', {})
-                                # Stream reasoning_content ("thinking")
-                                if 'reasoning_content' in delta:
-                                    reasoning_delta = delta['reasoning_content']
-                                    if reasoning_delta is not None:
-                                        thinking_content += str(reasoning_delta)
-                                        if show_everything_in_console:
-                                            if first_thinking:
-                                                print_pg("\nTHINKING:", "", GREEN)
-                                                first_thinking = False
-                                            print(f"{str(reasoning_delta)}")
-                                # Stream content (final answer)
-                                if 'content' in delta:
-                                    content_delta = delta['content']
-                                    if content_delta is not None:
-                                        full_response += str(content_delta)
-                                        if show_everything_in_console:
-                                            if first_content:
-                                                print_pg("\nRESULT:", "", GREEN)
-                                                first_content = False
-                                            if not format_as_json:
-                                                print(str(content_delta), end="", flush=True)
-                        except json.JSONDecodeError:
+                            response.close()
+                        except Exception:
+                            pass
+                        if grow_thinking_context("Thinking ran out of context"):
                             continue
 
-            if show_everything_in_console:
-                if format_as_json and full_response:
+                response.raise_for_status()
+
+                # Handle streaming response (always streamed now)
+                full_response = ""
+                thinking_content = ""
+                usage_stats = None
+
+                # Streaming output to console in real-time if enabled
+                first_thinking = True
+                first_content = True
+                for line in response.iter_lines():
+                    # Check for user interrupt from ComfyUI
                     try:
-                        parsed = json.loads(full_response)
-                        print(json.dumps(parsed, indent=2))
-                    except json.JSONDecodeError:
-                        print(full_response)
-                print('')  # Final newline after streaming
+                        comfy.model_management.throw_exception_if_processing_interrupted()
+                    except Exception:
+                        # Close response and propagate interrupt
+                        try:
+                            response.close()
+                        except Exception:
+                            pass
+                        raise
+                    if line:
+                        line = line.decode('utf-8')
+                        if line.startswith('data: '):
+                            data = line[6:]  # Remove 'data: ' prefix
+                            if data == '[DONE]':
+                                break
+                            try:
+                                chunk = json.loads(data)
 
-            if not show_everything_in_console:
-                print_pg("Prompt generation complete.")
+                                # Extract usage if present (usually in final chunk)
+                                if "usage" in chunk:
+                                    usage_stats = chunk["usage"]
 
-            # Log token usage if available
-            if show_everything_in_console:
-                if usage_stats:
-                    self.print_token_stats(usage_stats, cached_token_counts, thinking_content, full_response, images)
+                                if 'choices' in chunk and len(chunk['choices']) > 0:
+                                    delta = chunk['choices'][0].get('delta', {})
+                                    # Stream reasoning_content ("thinking")
+                                    if 'reasoning_content' in delta:
+                                        reasoning_delta = delta['reasoning_content']
+                                        if reasoning_delta is not None:
+                                            thinking_content += str(reasoning_delta)
+                                            if show_everything_in_console:
+                                                if first_thinking:
+                                                    print_pg("\nTHINKING:", "", GREEN)
+                                                    first_thinking = False
+                                                print(f"{str(reasoning_delta)}")
+                                    # Stream content (final answer)
+                                    if 'content' in delta:
+                                        content_delta = delta['content']
+                                        if content_delta is not None:
+                                            full_response += str(content_delta)
+                                            if show_everything_in_console:
+                                                if first_content:
+                                                    print_pg("\nRESULT:", "", GREEN)
+                                                    first_content = False
+                                                if not format_as_json:
+                                                    print(str(content_delta), end="", flush=True)
+                            except json.JSONDecodeError:
+                                continue
 
-            if not full_response:
-                # If we received no content, check usage stats to see if we exhausted the context
-                if usage_stats:
-                    total_input = usage_stats.get('prompt_tokens', 0)
-                    total_output = usage_stats.get('completion_tokens', 0)
-                    total_tokens = total_input + total_output
+                if show_everything_in_console:
+                    if format_as_json and full_response:
+                        try:
+                            parsed = json.loads(full_response)
+                            print(json.dumps(parsed, indent=2))
+                        except json.JSONDecodeError:
+                            print(full_response)
+                    print('')  # Final newline after streaming
 
-                    if total_tokens >= context_size:
-                        err_msg = f"Error: Empty response — model likely ran out of context tokens ({total_tokens}/{context_size}). Consider increasing the context size or shortening the prompt."
+                # Log token usage if available
+                if show_everything_in_console:
+                    if usage_stats:
+                        self.print_token_stats(usage_stats, cached_token_counts, thinking_content, full_response, images)
+
+                if enable_thinking and not str(full_response or "").strip():
+                    usage_hit = False
+                    if usage_stats:
+                        total_tokens = int(usage_stats.get("prompt_tokens") or 0) + int(usage_stats.get("completion_tokens") or 0)
+                        usage_hit = total_tokens >= max(1, int(context_size) - 8)
+                    # Only a reported token count at the window edge means the context was filled.
+                    # A missing usage line is not a reason to stop the server and start it again.
+                    ran_out = usage_hit
+                    if ran_out:
+                        try:
+                            response.close()
+                        except Exception:
+                            pass
+                        if grow_thinking_context("Thinking filled the context"):
+                            continue
+                        err_msg = f"Error: Thinking ran out of context ({context_size}). Shorten the prompt or raise Context on Generator Options."
                         print_pg(err_msg, RED)
                         return (err_msg,)
 
-                print_pg("Warning: Empty response from server")
-                full_response = prompt
+                if not full_response:
+                    print_pg("Warning: Empty response from server")
+                    full_response = prompt
 
-            # Stop server if requested
-            if stop_server_after:
-                self.stop_server()
+                if enable_thinking:
+                    _session_thinking_context = context_size
 
-            return (full_response, thinking_content)
+                if not show_everything_in_console:
+                    print_pg("Prompt generation complete.")
+
+                # Stop server if requested
+                if stop_server_after:
+                    self.stop_server()
+
+                return (full_response, thinking_content)
 
         except comfy.model_management.InterruptProcessingException:
             # User requested interrupt; ensure response is closed and optionally stop server
@@ -2443,12 +2507,16 @@ class PromptGenerator:
 
     def _generate_via_clip(self, clip, system_prompt, user_content, images, seed, enable_thinking, options, show_everything_in_console, clear_vram_on_run, prompt):
         """Generate text directly through a connected CLIP/text encoder model."""
+        global _session_thinking_max_length
         print_pg("Backend       :", "CLIP/text encoder")
         print_pg("Thinking mode :", f"{'ON' if enable_thinking else 'OFF'}")
 
         max_length = 1024
         if options and options.get("max_length") is not None:
             max_length = int(options["max_length"])
+        if enable_thinking and _session_thinking_max_length and int(_session_thinking_max_length) > max_length:
+            max_length = int(_session_thinking_max_length)
+            print_pg("Max length:", f"Thinking keeps {max_length} from earlier in this session.")
 
         # Sampling parameters
         use_model_default_sampling = True
@@ -2491,40 +2559,63 @@ class PromptGenerator:
             print_pg("\nSYSTEM PROMPT:\n", f"{system_prompt}")
             print_pg("\nUSER PROMPT:\n", f"{user_content}")
 
-        try:
-            # Tokenize with the pictures, one image each, as core's Generate Text does.
-            tokenize_kwargs = {"min_length": 1, "thinking": enable_thinking, "images": images}
+        tokenize_kwargs = {"min_length": 1, "thinking": enable_thinking, "images": images}
+        length_bumps = 0
+        generated_text = ""
+        while True:
+            try:
+                # Tokenize with the pictures, one image each, as core's Generate Text does.
+                tokens = clip.tokenize(full_prompt, skip_template=False, **tokenize_kwargs)
+                generated_ids = clip.generate(
+                    tokens,
+                    do_sample=do_sample,
+                    max_length=max_length,
+                    temperature=temperature,
+                    top_k=top_k,
+                    top_p=top_p,
+                    min_p=min_p,
+                    repetition_penalty=repetition_penalty,
+                    presence_penalty=presence_penalty,
+                    seed=seed
+                )
+                generated_text = clip.decode(generated_ids)
+            except Exception as e:
+                message = str(e).lower()
+                context_error = enable_thinking and any(word in message for word in ("context", "max_length", "maximum sequence"))
+                if context_error and "out of memory" not in message:
+                    nxt = _next_thinking_limit(max_length)
+                    if nxt > max_length and length_bumps < _THINKING_BUMPS:
+                        length_bumps += 1
+                        print_pg("Max length:", f"Thinking ran out of room ({max_length}). Retrying at {nxt}.", YELLOW)
+                        max_length = nxt
+                        _session_thinking_max_length = nxt
+                        continue
+                print_pg("Error:", f"Error generating with CLIP/text encoder: {e}", RED)
+                raise RuntimeError(f"CLIP/text encoder generation failed: {e}")
 
-            tokens = clip.tokenize(full_prompt, skip_template=False, **tokenize_kwargs)
+            # Thinking opens a block the model must close. No </think> means
+            # max_length cut the reply off inside that block.
+            if enable_thinking and "</think>" not in (generated_text or ""):
+                nxt = _next_thinking_limit(max_length)
+                if nxt > max_length and length_bumps < _THINKING_BUMPS:
+                    length_bumps += 1
+                    print_pg("Max length:", f"Thinking was cut off ({max_length}). Retrying at {nxt}.", YELLOW)
+                    max_length = nxt
+                    _session_thinking_max_length = nxt
+                    continue
+                answer = f"Thinking was cut off before the answer. Max length is {max_length}, the session limit."
+                print_pg("Warning:", answer, RED)
+                return (answer, "")
+            break
 
-            generated_ids = clip.generate(
-                tokens,
-                do_sample=do_sample,
-                max_length=max_length,
-                temperature=temperature,
-                top_k=top_k,
-                top_p=top_p,
-                min_p=min_p,
-                repetition_penalty=repetition_penalty,
-                presence_penalty=presence_penalty,
-                seed=seed
-            )
-
-            generated_text = clip.decode(generated_ids)
-        except Exception as e:
-            print_pg("Error:", f"Error generating with CLIP/text encoder: {e}", RED)
-            raise RuntimeError(f"CLIP/text encoder generation failed: {e}")
+        if enable_thinking:
+            _session_thinking_max_length = max_length
+            if length_bumps:
+                print_pg("Max length:", f"Using {max_length} for the rest of this session.")
 
         # Same split as Comfy's Generate Text: a finished <think> block is the
         # thoughts output, and the answer after </think> is the prompt.
         answer, thoughts = self._split_native_thinking(generated_text)
-
-        # Thinking opens a block the model must close. No </think> means
-        # max_length cut the reply off inside that block.
-        if enable_thinking and "</think>" not in (generated_text or ""):
-            answer = f"Thinking was cut off before the answer. Increase Max length on Generator Options (now {max_length}) and run again."
-            print_pg("Warning:", answer, RED)
-            return (answer, "")
 
         if not answer and not thoughts:
             print_pg("Warning:", "Empty response from CLIP/text encoder", RED)
