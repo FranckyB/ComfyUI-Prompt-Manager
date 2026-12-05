@@ -2511,7 +2511,8 @@ class PromptGenerator:
         print_pg("Backend       :", "CLIP/text encoder")
         print_pg("Thinking mode :", f"{'ON' if enable_thinking else 'OFF'}")
 
-        max_length = 1024
+        # 3072 is enough for a thinking reply when Generator Options is not connected.
+        max_length = 3072 if enable_thinking else 1024
         if options and options.get("max_length") is not None:
             max_length = int(options["max_length"])
         if enable_thinking and _session_thinking_max_length and int(_session_thinking_max_length) > max_length:

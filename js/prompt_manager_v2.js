@@ -278,8 +278,8 @@ const isLinked = (node, name) => node.inputs?.find((input) => input.name === nam
 // Only the prompt's text counts; LoRA and trigger word edits are not asked about.
 function isDirty(node) {
     const entry = entryOf(node);
-    const text = String(findWidget(node, "text")?.value ?? "").trimEnd();
-    return entry ? text !== String(entry.prompt ?? "").trimEnd() : text !== "";
+    const text = String(findWidget(node, "text")?.value ?? "");
+    return entry ? text !== String(entry.prompt ?? "") : text !== "";
 }
 
 async function mayLeave(node) {
@@ -320,7 +320,12 @@ async function browse(node) {
         showAllCategoriesToggle: true,
         showNSFWOnOpen: Boolean(name) && isNsfw(node, category, name),
     });
-    if (!picked?.prompt || (picked.category === category && picked.prompt === name) || !(await mayLeave(node))) return;
+    if (!picked?.prompt) return;
+    const text = String(findWidget(node, "text")?.value ?? "");
+    const pickedText = String(node.prompts?.[picked.category]?.[picked.prompt]?.prompt ?? "");
+    if (text === pickedText) {
+        if (picked.category === category && picked.prompt === name) return;
+    } else if (!(await mayLeave(node))) return;
     select(node, picked.category, picked.prompt);
 }
 

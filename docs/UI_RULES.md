@@ -42,6 +42,14 @@ A run that pauses for a choice (Save Image+ review; Video Review next) uses the 
 - Never rename, reorder or remove Python inputs. Append new inputs at the end.
 - Widgets added in JS must have `serialize = false`. The frontend skips them when saving `widgets_values`, so adding or removing them never shifts saved values.
 - Hide widgets with `hideWidget`; never splice them out of `node.widgets`.
+- Never hide a widget's input socket by removing the input or by changing its type. Both break saved workflows: links keep their saved slot index and land on the wrong input, and "any"-type nodes (Primitive, Impact switches) copy the fake type.
+- Known issue, "ghost inputs": a hidden widget keeps its input socket, which the frontend draws at the widget's `y`. That happens while a matching link is dragged, or once the socket is linked. A widget hidden by hand is left at `y = 0`, so its socket sits right over the node's first input. Clicks land on it, and a double-click there adds a Primitive.
+  - The input spec's `socketless` option does not help: the frontend checks only `widget.options.socketless`, and standard widgets never copy it from the spec.
+  - What we do, as AusBoss does: `mountCard` gives every hidden widget's socket a place. A row's widget sits on its row, a panel's `widgets: [...]` on the panel, and a folded row on its group header. Everything else, including widgets hidden by hand, goes to the card's top edge, below the real inputs. Give a widget that takes links a row or a panel instead of hiding it by hand.
+  - Tried and dropped: moving sockets off the node (their links then run off-screen), and guarding `isValidTarget` or `_findSlotByType` (the frontend has other drop paths).
+  - The code is `socketY` and the loop below it in `fbui/card.js`, which put a `y` getter on each widget with an input slot. A node without a card gets none of this, so hide widgets by hand only on carded nodes.
+  - To check: lay out a scratch node with `node.arrange()`, then read `node.getConnectionPos(true, i)` for each input. Hidden sockets should sit at or below the card's top edge, never level with a real input.
+  - Links already made to hidden inputs stay in saved workflows and must be deleted by hand.
 - Prove each conversion with a fixture in `test/` that asserts `widgets_values` survives configure and serialize unchanged. Real saved workflows are checked by the maintainer; tools and agents never read ComfyUI's `user/` folder.
 - If a node's Python inputs really must change:
   - Keep the old class under its old key, with `DEPRECATED = True` and the display name `"… (legacy)"`.

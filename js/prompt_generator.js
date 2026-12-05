@@ -523,7 +523,7 @@ function setupNode(node) {
     applyNativeEncoderChoices(node);
     const pg = { busy: false };
     node._pg = pg;
-    for (const name of ["system_prompt", "prompt"]) hideWidget(findWidget(node, name));
+    hideWidget(findWidget(node, "system_prompt"));
     pg.card = mountCard(node, {
         minWidth: MIN_WIDTH,
         rows: [
@@ -552,7 +552,7 @@ function setupNode(node) {
             },
             { group: "options", pair: ["seed", "control_after_generate"], label: "Seed" },
             { panel: systemPromptBar, height: ROW_HEIGHT },
-            { panel: textPanel("prompt", "Enter prompt…"), grow: true, height: TEXT_MIN_HEIGHT },
+            { panel: textPanel("prompt", "Enter prompt…"), grow: true, height: TEXT_MIN_HEIGHT, widgets: ["prompt"] },
             { panel: libraryPromptBar, height: ROW_HEIGHT },
         ],
     });
@@ -592,12 +592,12 @@ const custom = (values) => values.use_model_default_sampling === false;
 function setupOptionsNode(node) {
     ensureCss();
     // The model moved to the Prompt Generator; old workflows still pass theirs through.
-    for (const name of ["model", "system_prompt"]) hideWidget(findWidget(node, name));
+    hideWidget(findWidget(node, "model"));
     mountCard(node, {
         minWidth: 320,
         rows: [
             { widget: "system_prompt_mode", label: "Instructions", kind: "segment", labels: { replace: "Replace", append: "Append" } },
-            { panel: textPanel("system_prompt", (values) => (values.system_prompt_mode === "append" ? "Added after the system prompt…" : "Replaces the system prompt…")), grow: true, height: TEXT_MIN_HEIGHT },
+            { panel: textPanel("system_prompt", (values) => (values.system_prompt_mode === "append" ? "Added after the system prompt…" : "Replaces the system prompt…")), grow: true, height: TEXT_MIN_HEIGHT, widgets: ["system_prompt"] },
             { widget: "use_model_default_sampling", label: "Model sampling" },
             { widget: "temperature", label: "Temperature", when: custom },
             { pair: ["top_k", "top_p"], label: "Top K · P", when: custom },

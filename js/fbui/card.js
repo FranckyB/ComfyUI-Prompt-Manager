@@ -16,7 +16,9 @@
 //   { label, control: (node, card) => ({ element, label?, sync?(values) }), widgets?, when?, group? }
 //       a labelled row holding the node's own control; `widgets` names the
 //       hidden widgets it drives; a returned `label` element replaces the text
-//   { panel: (node, card) => ({ element, sync?(values) }), height, grow?, when? }
+//   { panel: (node, card) => ({ element, sync?(values) }), height, grow?, when?, widgets? }
+//       `widgets` names the hidden widgets the panel edits: their sockets sit
+//       on the panel (a text box that takes a linked text)
 //       grow takes the node's spare height; a height function is read again
 //       on every refresh (a panel whose content wraps)
 //   { group: "more", label: "More", tools? }   later rows with group: "more" fold under it
@@ -29,7 +31,7 @@ import { cardHeight, choiceLabel, isGroupHeader, rowHeight, rowKind, rowTops, so
 import { ensureNodeMinHeight, fillNodeHeight, pinHeight, WIDGET_FRAME } from "./layout.js";
 import { makeScrub, scrubSteps } from "./scrub.js";
 import { ensureKitCss, FONT, GROUP_HEIGHT, ROW_HEIGHT, UNIT_SLOT_WIDTH } from "./theme.js";
-import { comboValues, commitWidgetValue, findWidget, hideWidgetFace, watchPromotedWidgets, widgetLinked, widgetSlot, widgetTooltip } from "./widgets.js";
+import { comboValues, commitWidgetValue, findWidget, hideWidgetFace, isWidgetHidden, watchPromotedWidgets, widgetLinked, widgetSlot, widgetTooltip } from "./widgets.js";
 
 export const CARD_WIDGET = "fbui_card";
 const WRAPPER_TOP = 10;
@@ -206,9 +208,13 @@ export function mountCard(node, { rows, minWidth = 280, first = false } = {}) {
       } else {
         line.style.height = `${rowHeight(row)}px`;
       }
+      const names = row.widgets ?? [];
+      for (const name of names) {
+        if (hideWidgetFace(findWidget(node, name))) managed.add(name);
+      }
       const panel = row.panel(node, card);
       line.append(panel.element);
-      card.entries.push({ row: { ...row, inGroup: row.group ?? null }, element: line, syncs: panel.sync ? [panel.sync] : [] });
+      card.entries.push({ row: { ...row, inGroup: row.group ?? null }, element: line, names, syncs: panel.sync ? [panel.sync] : [] });
       root.append(line);
       continue;
     }
@@ -326,8 +332,12 @@ export function mountCard(node, { rows, minWidth = 280, first = false } = {}) {
 
   // Each hidden widget with an input slot reports the y of its row, so the
   // frontend draws and hit-tests its socket there. A folded row hands its
-  // socket to its group header, or to the card's top edge.
+  // socket to its group header, or to the card's top edge, as does a widget
+  // the node hid by hand (no row): left at y 0 its socket would sit over the
+  // node's first input.
   const socketY = (name) => {
+    const target = findWidget(node, name);
+    if (!managed.has(name) && !(target && (isWidgetHidden(target) || target.hidden === true))) return null;
     const cardY = Number(card.widget?.y);
     if (card.disposed || !Number.isFinite(cardY)) return null;
     const top = card.rowTop.get(name);
@@ -335,7 +345,7 @@ export function mountCard(node, { rows, minWidth = 280, first = false } = {}) {
     return socketWidgetY(cardY, WRAPPER_TOP, top, card.rowSpan.get(name) ?? ROW_HEIGHT);
   };
   const socketed = [];
-  for (const name of managed) {
+  for (const name of new Set([...managed, ...(node.inputs ?? []).map((input) => input.widget?.name).filter(Boolean)])) {
     const target = findWidget(node, name);
     if (!target || !widgetSlot(node, name) || Object.getOwnPropertyDescriptor(target, "y")?.get) continue;
     let stored = target.y;

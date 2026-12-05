@@ -24,8 +24,11 @@ function prototypeAccess(widget, name) {
   return null;
 }
 
+// Copied by descriptor, not spread: a spread would freeze an accessor some
+// node keeps on its options (Load Models+ filters its combo's `values`).
 function faceOptions(next) {
-  const options = { ...(next ?? {}), surfaces: { ...NODE_OFF } };
+  const options = Object.defineProperties({}, Object.getOwnPropertyDescriptors(next ?? {}));
+  options.surfaces = { ...NODE_OFF };
   delete options.hidden;
   return options;
 }
