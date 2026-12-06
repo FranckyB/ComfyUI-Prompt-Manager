@@ -2,7 +2,7 @@
 Centralized rotating backup manager for Prompt Manager JSON data files.
 
 Keeps up to MAX_BACKUPS numbered backups per data file in a shared
-user/default/prompt_backups/ folder. A new backup is created once per day when
+user/default/Prompt-Manager/prompt_backups/ folder. A new backup is created once per day when
 ComfyUI starts, not on every save. This gives us several daily recovery points
 instead of many copies from the same session.
 """
@@ -11,14 +11,13 @@ import os
 import shutil
 import time
 
-import folder_paths
+from .storage_paths import backups_dir
 
 MAX_BACKUPS = 5
-BACKUPS_DIR_NAME = "prompt_backups"
 
 
 def _get_backups_dir():
-    return os.path.join(folder_paths.get_user_directory(), "default", BACKUPS_DIR_NAME)
+    return backups_dir()
 
 
 def _backup_path(data_path, index):

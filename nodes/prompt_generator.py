@@ -20,6 +20,7 @@ import folder_paths
 from PIL import Image
 from io import BytesIO
 from ..py.backup_manager import atomic_save, load_with_fallback
+from ..py.storage_paths import data_dir
 from ..py.system_prompt_converter import convert_system_prompts, ensure_category_buckets
 
 # ComfyUI-style ANSI console colors (matches app/logger.py)
@@ -285,7 +286,7 @@ LEGACY_MODE_TO_ENTRY = {
 
 
 def _get_prompt_generator_data_path():
-    return os.path.join(folder_paths.get_user_directory(), "default", "prompt_generator_data.json")
+    return os.path.join(data_dir(), "prompt_generator_data.json")
 
 
 def _get_default_system_prompts_path():
@@ -302,7 +303,7 @@ def _read_json_file(path):
 
 
 def _ensure_prompt_generator_data():
-    """Ensure prompt_generator_data.json exists in user/default, seeding from default_system_prompts.json.
+    """Ensure prompt_generator_data.json exists in the data directory, seeding from default_system_prompts.json.
 
     If the seed file (or an existing user file) is in the old single-bucket
     format, it is converted to category buckets before it is copied/used.

@@ -37,7 +37,6 @@ const MIN_NODE_HEIGHT = 560;
 const HOLD_TO_DRAG_MS = 140;
 const COMPOSER_DRAG_STYLE_ID = "pm-composer-drag-style";
 const THUMB_BASE_WIDTH = 128;
-const COMPOSER_BACKUP_BROWSER_DIR = "/mnt/Neuralnet/ComfyUI/user/default/prompt_backups";
 const DEFAULT_THUMB_ZOOM = 1.0;
 const RESET_THUMB_ZOOM = 1.0;
 const MIN_THUMB_ZOOM = 0.75;

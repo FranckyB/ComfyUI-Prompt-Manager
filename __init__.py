@@ -2,9 +2,14 @@
 ComfyUI Prompt Manager - A comprehensive prompt and workflow management system for ComfyUI.
 Features: prompt & workflow management, LoRA stacks, workflow extraction, workflow generation.
 """
-__version__ = "3.0.0"
+__version__ = "3.1.0"
 __author__ = "François Beaudry"
 __license__ = "MIT"
+
+from .py.storage_paths import migrate_legacy_data
+
+# Migration must finish before importing nodes that may load or seed user data.
+_migrated_legacy_data = migrate_legacy_data()
 
 from .py.backup_manager import check_backup
 from .py.prompt_store import prompts_path
@@ -84,9 +89,10 @@ __all__ = ['NODE_CLASS_MAPPINGS', 'NODE_DISPLAY_NAME_MAPPINGS', 'WEB_DIRECTORY']
 
 # Ensure rotating backups exist for all prompt data files on ComfyUI startup.
 try:
-    check_backup(prompts_path())
-    check_backup(PromptComposerStore.get_data_path())
-    check_backup(PromptGeneratorDataStore.get_data_path())
+    if not _migrated_legacy_data:
+        check_backup(prompts_path())
+        check_backup(PromptComposerStore.get_data_path())
+        check_backup(PromptGeneratorDataStore.get_data_path())
 except Exception as e:
     print(f"[PromptManager] Backup initialization skipped: {e}")
 

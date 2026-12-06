@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## version 3.1.0
+- **New look.** Shared with FBnodes and H3 RefMod Picker, on the classic canvas and in Nodes 2.0. Your old workflows still open. The list is in [README.md](README.md).
+- **New Prompt Manager.** The previous Prompt Manager is **Prompt Manager (legacy)**, and Prompt Manager (Basic) is **Prompt Manager (Basic, legacy)**. Workflows you already saved still find the old nodes.
 - **New node: Multi LoRA Relay**
   - Combines and splits LoRA stacks in one node, passing through on both ends like Recipe Relay: `lora_stacks` (a multi stack, or a plain stack as slot A) and `lora_stack_a`..`d` in; the same out. A stack wired to a slot is appended to it.
   - Multi LoRA Combine and Multi LoRA Splitter are now legacy; old workflows keep working.

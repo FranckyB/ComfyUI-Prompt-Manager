@@ -11,6 +11,7 @@ import server
 import comfy.samplers
 from ..py.workflow_families import get_family_label
 from ..py.workflow_data_utils import ensure_v2_recipe_data, strip_runtime_objects, to_json_safe_workflow_data
+from ..py.prompt_store import prompts_path
 
 # Import PIL for image metadata reading
 try:
@@ -3175,7 +3176,7 @@ def parse_workflow_for_prompts(prompt_data, workflow_data=None):
             # Load prompt data from disk (cached)
             if _pm_prompts_cache is None:
                 try:
-                    pm_data_path = os.path.join(folder_paths.get_user_directory(), "default", "prompt_manager_data.json")
+                    pm_data_path = prompts_path()
                     if os.path.exists(pm_data_path):
                         with open(pm_data_path, 'r', encoding='utf-8') as f:
                             _pm_prompts_cache = json.load(f)

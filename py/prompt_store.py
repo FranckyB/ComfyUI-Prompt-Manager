@@ -1,12 +1,11 @@
-"""The prompt library the Prompt Manager nodes share: user/default/prompt_manager_data.json, seeded from
+"""The shared prompt library under user/default/Prompt-Manager, seeded from
 prompts/default_prompts.json the first time. Backups are made once a day at startup (backup_manager.check_backup)."""
 
 import json
 import os
 
-import folder_paths
-
 from .backup_manager import atomic_save, load_with_fallback
+from .storage_paths import data_dir
 
 DEFAULT_PROMPTS_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "prompts", "default_prompts.json")
 
@@ -19,7 +18,7 @@ def is_hidden_key(name):
 
 
 def prompts_path():
-    return os.path.join(folder_paths.get_user_directory(), "default", "prompt_manager_data.json")
+    return os.path.join(data_dir(), "prompt_manager_data.json")
 
 
 def load_prompts():
