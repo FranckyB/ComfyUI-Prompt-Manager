@@ -44,4 +44,4 @@ def save_prompts(data):
         if "__meta__" in entries:
             sorted_entries["__meta__"] = entries["__meta__"]
         sorted_data[category] = sorted_entries
-    atomic_save(prompts_path(), sorted_data, "PromptManager")
+    return atomic_save(prompts_path(), sorted_data, "PromptManager")

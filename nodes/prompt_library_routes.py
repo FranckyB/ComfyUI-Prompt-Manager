@@ -8,7 +8,7 @@ import os
 import server
 
 from ..py.backup_manager import atomic_save
-from ..py.prompt_store import is_hidden_key, load_prompts, save_prompts
+from ..py.prompt_store import DEFAULT_PROMPTS_PATH, is_hidden_key, load_prompts, save_prompts
 
 PREFIXES = ("/prompt-manager", "/prompt-manager-advanced")
 
@@ -259,6 +259,35 @@ async def import_prompts(request):
         "skipped_prompts": skipped_prompts,
         "created_categories": created_categories,
     })
+
+
+@_route("post", "reimport-default-prompts")
+async def reimport_default_prompts(request):
+    with open(DEFAULT_PROMPTS_PATH, "r", encoding="utf-8") as file:
+        defaults = json.load(file)
+    if not isinstance(defaults, dict) or not defaults:
+        return _fail("Default prompts not found or invalid", status=500)
+
+    prompts = load_prompts()
+    added = 0
+    for category, entries in defaults.items():
+        if not isinstance(entries, dict):
+            continue
+        existing_category = next((key for key in prompts if key.lower() == category.lower()), None)
+        if existing_category is None:
+            prompts[category] = {}
+            existing_category = category
+        target = prompts[existing_category]
+        if not isinstance(target, dict):
+            return _fail(f"Category '{existing_category}' is invalid; defaults were not saved.", status=500)
+        for name, entry in entries.items():
+            if is_hidden_key(name) or _find(target, name) is not None:
+                continue
+            target[name] = entry
+            added += 1
+    if added and not save_prompts(prompts):
+        return _fail("Failed to save default prompts", status=500)
+    return server.web.json_response({"success": True, "added": added, "prompts": prompts})
 
 
 @_route("post", "load-prompts-file")

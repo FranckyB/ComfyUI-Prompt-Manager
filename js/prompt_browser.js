@@ -3498,6 +3498,8 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 },
                 getThumbnailModelLabel: () => getThumbnailRenderLabelParts(),
                 saveMode: mode === "save",
+                saveDraftHint: saveUsesEditPanel ? options?.saveDraftHint : null,
+                saveButtonText: saveUsesEditPanel ? saveButtonText : null,
                 compact: compactBrowser,
                 width: getEditPanelWidth(),
             });
@@ -5129,6 +5131,7 @@ function standaloneOpenPromptBrowserForSave(options = {}) {
         contentFilterCycle: options.contentFilterCycle,
         onContentFilterChange: options.onContentFilterChange,
         saveWithEditPanel: options.saveWithEditPanel === true,
+        saveDraftHint: options.saveDraftHint,
         showNSFWOnOpen: options.showNSFWOnOpen === true,
         saveDraft: options.saveDraft,
         endpointPrefix: options.endpointPrefix,

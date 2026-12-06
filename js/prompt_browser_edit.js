@@ -1999,6 +1999,10 @@ export function createPromptBrowserEditPanel(options) {
         refModTrigger.setSelectedItem(findPickerItemByValue(refmods, currentRefModValue));
     }
 
+    if (isPromptManagerSaveMode && options?.saveDraftHint) {
+        promptBody.appendChild(el("div", { color: STYLE.textMuted, fontSize: "12px", marginBottom: "8px" }, options.saveDraftHint));
+    }
+
     const editorButtonRow = el("div", {
         display: "flex",
         gap: "8px",
@@ -2053,7 +2057,7 @@ export function createPromptBrowserEditPanel(options) {
             thumbnail: pendingThumbnail || loadedThumbnail,
         };
         if (isPromptManagerSource) {
-            for (const key of ["loras_a", "loras_b", "loras_c", "loras_d", "trigger_words", "workflow_data", "nsfw"]) {
+            for (const key of ["loras_a", "loras_b", "loras_c", "loras_d", "trigger_words", "workflow_data", "negative_prompt", "nsfw"]) {
                 if (Object.prototype.hasOwnProperty.call(currentDraftMetadata, key)) {
                     payload[key] = currentDraftMetadata[key];
                 }
@@ -2122,7 +2126,7 @@ export function createPromptBrowserEditPanel(options) {
     function updateEditorActionButtons() {
         const editingExisting = isEditingExistingPrompt();
         const nameChanged = hasPromptNameChanged();
-        saveBtn.textContent = editingExisting ? (nameChanged ? "Rename" : "Update") : "Save";
+        saveBtn.textContent = editingExisting ? (nameChanged ? "Rename" : "Update") : (options?.saveButtonText || "Save");
         saveNewBtn.style.display = editingExisting && nameChanged ? "inline-flex" : "none";
     }
 

@@ -275,21 +275,21 @@ function showChoiceDialog(title, choices) {
 }
 
 async function importLibrary(library) {
-    if (library.store === "manager") {
-        await importJsonFile(library, false);
-        return;
-    }
     const choices = [
         { value: "merge", label: "Merge a file", description: "Add the file's entries; you choose what happens to entries that already exist." },
-        { value: "replace", label: "Replace with a file", description: `Replace all ${library.title} with the file's contents.` },
+        { value: "replace", label: "Replace with a file", description: library.store === "manager"
+            ? "Replace all Saved Prompts, including recipes, Composer setups and layouts, with the file's contents."
+            : `Replace all ${library.title} with the file's contents.` },
     ];
     if (library.store === "generator") {
         choices.push({ value: "defaults", label: "Restore built-in defaults", description: "Add back missing built-in system prompts without touching yours." });
+    } else if (library.store === "manager") {
+        choices.push({ value: "defaults", label: "Restore built-in defaults", description: "Add back missing built-in prompts without touching yours." });
     }
     const action = await showChoiceDialog(`Import ${library.title}`, choices);
     if (!action) return;
     if (action === "defaults") {
-        await restoreDefaultSystemPrompts();
+        await restoreDefaultPrompts(library);
     } else if (library.store === "composer") {
         await loadComposerPrompts(hosts.composer);
         await (action === "replace" ? openComposerJsonLibrary : mergeComposerJsonLibrary)(hosts.composer);
@@ -304,7 +304,9 @@ async function importJsonFile(library, replace) {
     if (replace) {
         const confirmed = await showConfirm(
             `Replace ${library.title}`,
-            `Replace ALL ${library.title} with "${picked.file.name}"? This cannot be undone.`,
+            library.store === "manager"
+                ? `Replace ALL Saved Prompts, including recipes, Composer setups and layouts, with "${picked.file.name}"? This cannot be undone.`
+                : `Replace ALL ${library.title} with "${picked.file.name}"? This cannot be undone.`,
             "Replace",
             UI.accent,
         );
@@ -349,22 +351,25 @@ async function importJsonFile(library, replace) {
     await showInfo("Import Complete", `${parts.join(", ")}.`);
 }
 
-async function restoreDefaultSystemPrompts() {
+async function restoreDefaultPrompts(library) {
+    const system = library.store === "generator";
+    const kind = system ? "System Prompts" : "Prompts";
     const confirmed = await showConfirm(
-        "Restore Default System Prompts",
-        "This adds any missing built-in system prompts without overwriting your custom ones. Continue?",
+        `Restore Default ${kind}`,
+        `This adds any missing built-in ${system ? "system prompts" : "prompts"} without overwriting your custom ones. Continue?`,
         "Restore",
         UI.accent,
     );
     if (!confirmed) return;
-    const response = await api.fetchApi(`${SYSTEM_PROMPTS_ENDPOINT_PREFIX}/reimport-default-prompts`, {
+    const endpoint = system ? SYSTEM_PROMPTS_ENDPOINT_PREFIX : PROMPT_ENDPOINT_PREFIX;
+    const response = await api.fetchApi(`${endpoint}/reimport-default-prompts`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
     });
     const result = await response.json();
-    if (!response.ok || !result?.success) throw new Error(result?.error || "Failed to restore default system prompts.");
-    await showInfo("Restore Complete", "Added back any missing built-in system prompts.");
+    if (!response.ok || !result?.success) throw new Error(result?.error || `Failed to restore default ${kind.toLowerCase()}.`);
+    await showInfo("Restore Complete", `Added back any missing built-in ${system ? "system prompts" : "prompts"}.`);
 }
 
 async function browseLibrary(library) {
@@ -515,9 +520,7 @@ function renderHub(container) {
         actions.append(browse, importButton, exportButton);
         card.appendChild(actions);
         browse.title = `Open ${library.title} in the Prompt Browser with editing on`;
-        importButton.title = section.store === "manager"
-            ? "Merge a JSON file into Saved Prompts (entries keep their own type)"
-            : `Merge or replace ${library.title} from a file`;
+        importButton.title = `Merge or replace ${library.title} from a file`;
         exportButton.title = section.store === "composer" ? "Export selected prompt groups as a ZIP" : "Export selected categories as JSON";
         updaters.push(() => {
             const { entries, categories, groups } = summarize(library);
@@ -577,5 +580,4 @@ app.registerExtension({
         syncSidebarTab(value !== false);
     },
 });
-
 

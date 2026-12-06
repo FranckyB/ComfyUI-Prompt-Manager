@@ -1,7 +1,7 @@
 /**
  * Prompt Manager (PromptManagerV2): a saved prompt with its LoRA stacks and
  * trigger words, on one fbui card with the legacy node's look: the prompt
- * bar, Save / New / More, a stack card per slot in use and the trigger words.
+ * bar, a stack card per slot in use and the trigger words.
  *
  * The stock widgets stay hidden and hold the saved values: category, name,
  * use_prompt_input, lora_mode, text, and state, the node's edits
@@ -16,15 +16,16 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { mountCard } from "./fbui/card.js";
-import { notifyChange, toast } from "./fbui/comfy.js";
+import { notifyChange } from "./fbui/comfy.js";
 import { button, helpBadge, ICONS, segmented, toggleSwitch } from "./fbui/controls.js";
 import { chainCallback, el, keepKeyInField } from "./fbui/dom.js";
-import { confirm, openMenu } from "./fbui/modal.js";
-import { FONT, ROW_HEIGHT } from "./fbui/theme.js";
+import { openMenu } from "./fbui/modal.js";
+import { FONT, ROW_HEIGHT, T } from "./fbui/theme.js";
 import { comboValues, findWidget, hideInputsInDef, hideWidget } from "./fbui/widgets.js";
-import { DEFAULT_THUMBNAIL, exportPromptsJSON, getLoraManagerPreviewTooltip, PMA_THEME } from "./prompt_manager_advanced.js";
+import { DEFAULT_THUMBNAIL, getLoraManagerPreviewTooltip, PMA_THEME } from "./prompt_manager_advanced.js";
 import { getHideNSFW, hasComposeLikePayload, hasLayoutPayload, hasRecipeLikePayload, openPromptBrowserForSave, setHideNSFW, showThumbnailBrowser } from "./prompt_browser.js";
 import { buildSavePromptRequestBodyForEndpoint, isHiddenPromptEntryKey, PROMPT_ADVANCED_ENDPOINT_PREFIX as ENDPOINT } from "./prompt_store_adapters.js";
+import { mayLeavePrompt } from "./prompt_unsaved.js";
 
 const NODE_NAME = "PromptManagerV2";
 const SLOTS = ["a", "b", "c", "d"];
@@ -47,13 +48,14 @@ const RUN_PROPERTY = "pm_last_run";
 const HEIGHTS_PROPERTY = "pm_stack_heights";
 
 const GUIDE = [
-    "Pick a prompt with ◀ ▶ or click its name to browse the library.",
+    "Click the prompt name to browse. The save icon has a blue outline when there are unsaved changes, but can be used at any time.",
+    "Clear starts a blank draft; connected LoRAs and trigger words can still appear after a run. Right-click the prompt name to undo LoRA and trigger word edits.",
     "LoRA stacks in:",
     ["lora_stacks", "one LoRA stack: connect it here, it is stack A."],
     ["Multi LoRA Stacker", "stacks A-D from one node: connect its output here."],
     ["Multi LoRA Relay", "several separate stacks: wire them into its lora_stack_a…d, and its lora_stacks out here."],
     "LoRA stacks out: a plain LoRA stack when one stack has LoRAs, a multi LoRA stack when several do. A node that takes one plain stack (a LoRA loader) fails on a prompt with several; put Multi LoRA Relay in between and use its lora_stack_a…d.",
-    "Click a LoRA or trigger word to switch it off or on, its number to set the strength; right-click to move or delete it. Save Prompt keeps these edits with the prompt.",
+    "Click a LoRA or trigger word to switch it off or on, its number to set the strength; right-click to move or delete it. Saving keeps these edits with the prompt.",
 ];
 
 function ensureCss() {
@@ -64,6 +66,7 @@ function ensureCss() {
 .pm-v2-name{flex:1 1 0;min-width:0;justify-content:flex-start;gap:6px;font:500 12px ${FONT}}
 .pm-v2-name .label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pm-v2-badge{flex-shrink:0;color:#fff;font-weight:bold}
+.fbui-btn.pm-v2-save.dirty{border-color:${T.brand}}
 .pm-v2-badge.nsfw{padding:0 4px;border-radius:2px;background:rgba(204,50,50,.85);font-size:8px;line-height:12px}
 .pm-v2-badge.kind{width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;font-size:9px;line-height:1}
 .pm-v2-thumb{position:fixed;display:none;z-index:10001;pointer-events:none}
@@ -234,7 +237,8 @@ function loraRows(node, slot) {
         .map((row) => {
             const edit = edits[row.name.toLowerCase()] ?? {};
             const strength = typeof edit.strength === "number" ? edit.strength : row.base_strength ?? row.strength;
-            return { ...row, strength, active: edit.active ?? row.base_active ?? row.active };
+            const clip_strength = row.strength ? row.clip_strength * strength / row.strength : row.clip_strength;
+            return { ...row, strength, clip_strength, active: edit.active ?? row.base_active ?? row.active };
         })
         .sort((a, b) => at(a) - at(b));
 }
@@ -275,16 +279,14 @@ async function checkAvailability(node) {
 
 const isLinked = (node, name) => node.inputs?.find((input) => input.name === name)?.link != null;
 
-// Only the prompt's text counts; LoRA and trigger word edits are not asked about.
 function isDirty(node) {
     const entry = entryOf(node);
     const text = String(findWidget(node, "text")?.value ?? "");
-    return entry ? text !== String(entry.prompt ?? "") : text !== "";
+    return (entry ? text !== String(entry.prompt ?? "") : text !== "") || hasEdits(readState(node));
 }
 
 async function mayLeave(node) {
-    if (!isDirty(node) || app.ui.settings.getSettingValue("PromptManager.WarnUnsavedChanges") === false) return true;
-    return confirm({ title: "Unsaved changes", message: "The prompt's text is not saved. Discard it and switch?", confirmText: "Discard & Switch" });
+    return mayLeavePrompt(isDirty(node), () => savePrompt(node));
 }
 
 // Show a prompt: its saved text and no edits. The last run's rows no longer
@@ -312,6 +314,7 @@ async function step(node, delta) {
 }
 
 async function browse(node) {
+    if (!(await mayLeave(node))) return;
     const { category, name } = selection(node);
     const picked = await showThumbnailBrowser(node, category, name, {
         endpointPrefix: ENDPOINT,
@@ -320,12 +323,11 @@ async function browse(node) {
         showAllCategoriesToggle: true,
         showNSFWOnOpen: Boolean(name) && isNsfw(node, category, name),
     });
+    node._pm.syncPromptBar?.();
     if (!picked?.prompt) return;
     const text = String(findWidget(node, "text")?.value ?? "");
     const pickedText = String(node.prompts?.[picked.category]?.[picked.prompt]?.prompt ?? "");
-    if (text === pickedText) {
-        if (picked.category === category && picked.prompt === name) return;
-    } else if (!(await mayLeave(node))) return;
+    if (picked.category === category && picked.prompt === name && text === pickedText) return;
     select(node, picked.category, picked.prompt);
 }
 
@@ -334,78 +336,44 @@ async function newPrompt(node) {
     select(node, selection(node).category, "");
 }
 
-async function deletePrompt(node) {
-    const { category, name } = selection(node);
-    if (!name || !(await confirm({ title: "Delete prompt", message: `Delete "${name}" from ${category}? This cannot be undone.`, confirmText: "Delete", danger: true }))) return;
-    const response = await api.fetchApi(`${ENDPOINT}/delete-prompt`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ category, name }),
-    });
-    const result = await response.json();
-    if (!result?.success) return toast(result?.error || "Could not delete the prompt.", { severity: "error" });
-    node.prompts = result.prompts;
-    select(node, category, "");
-}
-
-function importPrompts(node, mode) {
-    const input = el("input");
-    input.type = "file";
-    input.accept = ".json";
-    input.addEventListener("change", async () => {
-        const file = input.files?.[0];
-        if (!file) return;
-        let data;
-        try {
-            data = JSON.parse(await file.text());
-        } catch {
-            return toast(`${file.name} is not valid JSON.`, { severity: "error" });
-        }
-        if (mode === "replace" && !(await confirm({ title: "Replace prompts", message: `Replace the whole prompt library with ${file.name}?`, confirmText: "Replace", danger: true }))) return;
-        const response = await api.fetchApi(`${ENDPOINT}/import-prompts`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ data, mode }),
-        });
-        const result = await response.json();
-        if (!result?.success) return toast(result?.error || "Could not import the prompts.", { severity: "error" });
-        node.prompts = result.prompts;
-        relayout(node);
-        toast(mode === "replace" ? "Prompts replaced." : "Prompts imported.");
-    });
-    input.click();
-}
-
 // Save through the library's save dialog, edits included; the saved prompt
 // then carries them, so the node's edits are cleared.
 async function savePrompt(node) {
     const { category, name } = selection(node);
     const entry = entryOf(node);
-    const initialName = name || "New Prompt";
+    const initialName = name ? `${name} copy` : "New Prompt";
     const loras = Object.fromEntries(SLOTS.map((slot) => [`loras_${slot}`, loraRows(node, slot).map((row) => ({
         name: row.name, path: row.path, strength: row.strength, clip_strength: row.clip_strength,
         active: row.active, available: row.available, fromInput: row.from_input === true,
     }))]));
     const words = wordRows(node).map((word) => ({ text: word.text, active: word.active }));
-    await openPromptBrowserForSave({
+    return await openPromptBrowserForSave({
         node,
         currentCategory: category,
         currentPrompt: name,
         title: "Save Prompt",
-        saveButtonText: "Save",
+        saveButtonText: "Save Prompt",
+        saveDraftHint: name
+            ? "A copy is named for you. Change the name to save a new prompt, or use an existing name to update it."
+            : "Choose a name for your prompt, or use an existing name to update it.",
         namePlaceholder: "Prompt name",
         initialName,
         saveWithEditPanel: true,
         saveMode: true,
+        endpointPrefix: ENDPOINT,
+        loadPromptsFn: loadPrompts,
         showNSFWOnOpen: Boolean(entry) && isNsfw(node, category, name),
-        saveDraft: { category, name: initialName, text: findWidget(node, "text").value || "", thumbnail: entry?.thumbnail || null, workflow_data: entry?.workflow_data || null, ...loras, trigger_words: words },
+        saveDraft: { category, name: initialName, text: findWidget(node, "text").value || "", thumbnail: entry?.thumbnail || null, workflow_data: entry?.workflow_data || null, ...(entry && Object.hasOwn(entry, "negative_prompt") ? { negative_prompt: entry.negative_prompt } : {}), ...(entry ? { nsfw: isNsfw(node, category, name) } : {}), ...loras, trigger_words: words },
         onSave: async ({ category: target, name: saveName, overwrite, text, thumbnail, ...edited }) => {
             const promptName = String(saveName || "").trim();
             const targetCategory = String(target || "").trim();
             if (!promptName || !targetCategory) return { success: false, error: "Category and prompt name are required." };
-            const payload = { category: targetCategory, name: promptName, text: typeof text === "string" ? text : findWidget(node, "text").value || "", thumbnail };
+            const payload = { category: targetCategory, name: promptName, text: typeof text === "string" ? text : findWidget(node, "text").value || "", thumbnail, prompt_manager_v2: true };
             for (const slot of SLOTS) payload[`loras_${slot}`] = Array.isArray(edited[`loras_${slot}`]) ? edited[`loras_${slot}`] : loras[`loras_${slot}`];
             payload.trigger_words = Array.isArray(edited.trigger_words) ? edited.trigger_words : words;
+            if (Object.hasOwn(edited, "workflow_data")) payload.workflow_data = edited.workflow_data;
+            if (Object.hasOwn(edited, "nsfw")) payload.nsfw = edited.nsfw;
+            if (Object.hasOwn(edited, "negative_prompt")) payload.negative_prompt = edited.negative_prompt;
             const response = await api.fetchApi(`${ENDPOINT}/save-prompt`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -463,17 +431,31 @@ function promptBar(node) {
     const name = button("", { primary: true, onClick: () => browse(node) });
     name.classList.add("pm-v2-name");
     name.append(label, nsfw, kind);
+    name.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openMenu(event.clientX, event.clientY, [
+            { label: "Undo LoRA and trigger word edits", disabled: !hasEdits(readState(node)), action: () => writeState(node, {}) },
+        ]);
+    });
+    const save = button("", { icon: ICONS.save, title: "Save current prompt, LoRAs and trigger words", onClick: () => savePrompt(node) });
+    save.classList.add("pm-v2-save");
+    save.setAttribute("aria-label", "Save current prompt");
     const back = button("", { icon: ICONS.chevronLeft, title: "Previous prompt", onClick: () => step(node, -1) });
     const next = button("", { icon: ICONS.chevronRight, title: "Next prompt", onClick: () => step(node, 1) });
-    bar.append(name, back, next);
+    const clear = button("", { icon: ICONS.close, title: "Clear selection and start a blank draft (connected inputs remain)", onClick: () => newPrompt(node) });
+    bar.append(name, save, back, next, clear);
     bar.addEventListener("contextmenu", (event) => event.preventDefault());
     thumbnailHover(node, name);
-    return {
+    const control = {
         element: bar,
         sync() {
             const { category, name: prompt } = selection(node);
-            label.textContent = `${category} : ${prompt || "new prompt"}`;
-            name.title = `${label.textContent}\nClick to browse the prompt library`;
+            label.textContent = prompt ? `${category} : ${prompt}` : "Select a prompt";
+            const changed = isDirty(node);
+            save.classList.toggle("dirty", changed);
+            save.title = changed ? "Unsaved changes: save current prompt, LoRAs and trigger words" : "Save current prompt, LoRAs and trigger words";
+            name.title = "Click to browse Prompt Manager";
             const entry = entryOf(node);
             nsfw.hidden = !prompt || !isNsfw(node, category, prompt);
             // L, C or R: the entry also holds a layout, a Composer setup or a recipe.
@@ -485,6 +467,8 @@ function promptBar(node) {
             kind.style.background = layout ? "rgba(124,92,220,.95)" : compose ? "rgba(55,165,95,.95)" : "rgba(235,140,35,.95)";
         },
     };
+    node._pm.syncPromptBar = () => control.sync();
+    return control;
 }
 
 // Prompt input's switch and LoRA input's choice share one line.
@@ -507,31 +491,14 @@ function inputsControl(node, card) {
     };
 }
 
-function buttonBar(node) {
-    const row = el("div", "fbui-field");
-    const add = (text, title, onClick, icon = "") => row.append(button(text, { icon, soft: true, grow: true, title, onClick }));
-    add("Save Prompt", "Save the prompt, its LoRAs and trigger words to the library", () => savePrompt(node));
-    add("New Prompt", "Start a new prompt", () => newPrompt(node));
-    add("More", "", (event) => {
-        const box = event.currentTarget.getBoundingClientRect();
-        openMenu(box.left, box.bottom + 4, [
-            { label: "Delete Prompt", danger: true, disabled: !selection(node).name, action: () => deletePrompt(node) },
-            { label: "Undo LoRA and trigger word edits", disabled: !hasEdits(readState(node)), action: () => writeState(node, {}) },
-            null,
-            { label: "Export JSON", action: () => exportPromptsJSON(node) },
-            { label: "Import JSON", action: () => importPrompts(node, "merge") },
-            { label: "Replace JSON", action: () => importPrompts(node, "replace") },
-        ]);
-    }, ICONS.chevronDown);
-    row.addEventListener("contextmenu", (event) => event.preventDefault());
-    return { element: row };
-}
-
 function textPanel(node) {
     const area = el("textarea", "fbui-text pm-v2-text");
     // Spelling and grammar underlines. Other fields turn spellcheck off.
     area.spellcheck = true;
-    area.addEventListener("input", () => { findWidget(node, "text").value = area.value; });
+    area.addEventListener("input", () => {
+        findWidget(node, "text").value = area.value;
+        node._pm.syncPromptBar?.();
+    });
     area.addEventListener("change", notifyChange);
     // Typing and selecting here must not drag the node or reach the canvas.
     // Ctrl/Cmd+Up/Down is left for ComfyUI, which weights the selected words.
@@ -738,10 +705,9 @@ function setupNode(node) {
         minWidth: MIN_WIDTH,
         rows: [
             { label: "Prompt input", widgets: ["use_prompt_input", "lora_mode"], control: inputsControl },
-            // The prompt's name, then its text, then what to do with it.
+            // The prompt's name and text.
             { panel: promptBar, height: ROW_HEIGHT },
             { panel: textPanel, grow: true, height: TEXT_MIN_HEIGHT },
-            { panel: buttonBar, height: ROW_HEIGHT },
             ...SLOTS.map((slot) => ({ panel: (n) => loraCard(n, slot), height: () => pm.heights[slot], when: (_values, n) => loraRows(n, slot).length > 0 })),
             { panel: wordsCard, height: () => pm.heights.words, when: (_values, n) => wordRows(n).length > 0 },
         ],

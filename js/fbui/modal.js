@@ -11,11 +11,12 @@ const stack = [];
 // Whether a kit modal, menu or viewer is open: node shortcuts stand aside.
 export const modalOpen = () => stack.length > 0;
 
-// openModal({ title, body, footer, width, height, closable, onClose }) -> { overlay, modal, body, close, isTop }.
+// openModal({ title, body, footer, width, height, closable, closeOnBackdrop, onClose }) -> { overlay, modal, body, close, isTop }.
 // `body` and `footer` are elements (or arrays of elements). closable: false
 // takes away the close button, Escape and the backdrop click, for a dialog
-// that must end with one of its own buttons.
-export function openModal({ title = "", body = null, footer = null, width = null, height = null, closable = true, onClose = null } = {}) {
+// that must end with one of its own buttons. closeOnBackdrop: false keeps the
+// close button and Escape but prevents a backdrop click from closing it.
+export function openModal({ title = "", body = null, footer = null, width = null, height = null, closable = true, closeOnBackdrop = true, onClose = null } = {}) {
   ensureKitCss();
   const overlay = el("div", "fbui-overlay");
   const modal = el("div", "fbui-modal");
@@ -48,7 +49,7 @@ export function openModal({ title = "", body = null, footer = null, width = null
     close();
   };
   overlay.addEventListener("pointerdown", (event) => {
-    if (closable && event.target === overlay) close();
+    if (closable && closeOnBackdrop && event.target === overlay) close();
   });
   overlay.addEventListener("keydown", (event) => event.stopPropagation());
   document.addEventListener("keydown", onKey, true);

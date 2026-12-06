@@ -902,6 +902,24 @@ async def save_prompt_advanced(request):
             except json.JSONDecodeError:
                 workflow_data = None
         wf_to_save = to_json_safe_workflow_data(ensure_v2_recipe_data(workflow_data, source="PromptManagerAdvanced")) if isinstance(workflow_data, dict) else None
+        v2_draft = data.get("prompt_manager_v2") is True
+        if v2_draft and not wf_to_save and isinstance(existing_prompt.get("workflow_data"), dict):
+            wf_to_save = to_json_safe_workflow_data(ensure_v2_recipe_data(existing_prompt["workflow_data"], source="PromptManagerAdvanced"))
+        if v2_draft and wf_to_save:
+            models = wf_to_save["models"]
+            model_a = models.setdefault("model_a", {})
+            model_a["positive_prompt"] = text
+            if "negative_prompt" in data:
+                model_a["negative_prompt"] = data["negative_prompt"]
+            for slot in MODEL_SLOT_KEYS:
+                if f"loras_{slot}" not in data:
+                    continue
+                slot_loras = _normalize_saved_loras(data.get(f"loras_{slot}", []))
+                model = models.get(f"model_{slot}")
+                if isinstance(model, dict):
+                    model["loras"] = slot_loras
+                elif slot_loras:
+                    models[f"model_{slot}"] = {"loras": slot_loras}
         wf_models = wf_to_save.get("models", {}) if wf_to_save and isinstance(wf_to_save.get("models"), dict) else {}
         recipe_is_authored = bool(wf_to_save) and has_meaningful_workflow_data(wf_to_save)
 
@@ -913,10 +931,12 @@ async def save_prompt_advanced(request):
             if recipe_is_authored and recipe_loras:
                 loras = recipe_loras
             # A side sent with no LoRAs keeps the saved ones: transient UI state must not erase them.
-            if not loras and isinstance(existing_prompt.get(f"loras_{slot}"), list):
+            if not v2_draft and not loras and isinstance(existing_prompt.get(f"loras_{slot}"), list):
                 loras = existing_prompt[f"loras_{slot}"]
             prompt_data[f"loras_{slot}"] = loras
         prompt_data["trigger_words"] = _normalize_trigger_words(data.get("trigger_words", []))
+        if v2_draft and "negative_prompt" in data:
+            prompt_data["negative_prompt"] = data["negative_prompt"]
 
         if wf_to_save:
             model_a_block = wf_models.get("model_a") if isinstance(wf_models.get("model_a"), dict) else {}

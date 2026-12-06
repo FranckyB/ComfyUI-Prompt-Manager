@@ -4,10 +4,11 @@ import { mountCard } from "./fbui/card.js";
 import { notifyChange, toast } from "./fbui/comfy.js";
 import { button, helpBadge, ICONS } from "./fbui/controls.js";
 import { chainCallback, el, keepKeyInField } from "./fbui/dom.js";
-import { FONT, ROW_HEIGHT } from "./fbui/theme.js";
+import { FONT, ROW_HEIGHT, T } from "./fbui/theme.js";
 import { findWidget, hideInputsInDef, hideWidget } from "./fbui/widgets.js";
 import { getHideNSFW, openPromptBrowserForSave, setHideNSFW, showThumbnailBrowser } from "./prompt_browser.js";
 import { PROMPT_ADVANCED_ENDPOINT_PREFIX, SYSTEM_PROMPTS_ENDPOINT_PREFIX, buildSavePromptRequestBodyForEndpoint, getCategoryPromptEntries, isHiddenPromptEntryKey } from "./prompt_store_adapters.js";
+import { mayLeavePrompt } from "./prompt_unsaved.js";
 
 const NODE_NAME = "PromptGenerator";
 const MIN_WIDTH = 380;
@@ -24,7 +25,7 @@ const ENGINE_TITLES = {
 const GUIDE = [
     "Pick a system prompt with ◀ ▶ or click its name to browse them.",
     "Write a prompt, connect an image, or both.",
-    "＋ saves that prompt into Prompt Manager, − clears it. Click the name to browse saved prompts, ◀ ▶ to step through them.",
+    "Click the name to browse saved prompts, the disk to save, ◀ ▶ to step through them, or × to clear.",
     ["Native", "ComfyUI runs any .safetensors text encoder in models/text_encoders. Recommended, for the memory handling."],
     ["Llama", "a llama.cpp server runs a GGUF model, if you prefer that."],
     ["Unload after", "drop the native model, or stop the llama server, when the run ends."],
@@ -38,7 +39,7 @@ function ensureCss() {
     style.textContent = `
 .pg-name{flex:1 1 0;min-width:0;justify-content:flex-start;font:500 12px ${FONT}}
 .pg-name span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pg-mini{font-size:16px;line-height:1}
+.fbui-btn.pg-save.dirty{border-color:${T.brand}}
 .pg-text.fbui-text{width:100%;height:100%;min-height:${TEXT_MIN_HEIGHT}px;padding:6px 8px;box-sizing:border-box;resize:none;pointer-events:auto}
 `;
     document.head.append(style);
@@ -174,6 +175,7 @@ async function fetchLibrary(node) {
     if (!response.ok) throw new Error(`Could not load prompts (${response.status})`);
     const prompts = await response.json();
     node._pg.library = prompts;
+    node._pg.card?.refresh();
     return prompts;
 }
 
@@ -202,6 +204,18 @@ function libraryEntry(node, category, name) {
     const entries = node._pg?.library?.[category];
     if (!entries || typeof entries !== "object" || !name) return null;
     return getCategoryPromptEntries(entries, "manager")[name] ?? null;
+}
+
+function libraryIsDirty(node) {
+    const { category, name } = librarySelection(node);
+    const entry = libraryEntry(node, category, name);
+    const text = String(findWidget(node, "prompt")?.value ?? "");
+    return entry == null ? text !== "" : text !== entryText(entry);
+}
+
+async function mayLeaveLibrary(node) {
+    if (!node._pg.library) await fetchLibrary(node);
+    return mayLeavePrompt(libraryIsDirty(node), () => saveLibraryPrompt(node, true));
 }
 
 function selectionIsNsfw(node) {
@@ -243,16 +257,28 @@ function showLibraryPrompt(node, category, name) {
     applyPromptText(node, entryText(libraryEntry(node, category, name)));
 }
 
-function clearLibraryPrompt(node) {
-    rememberLibraryPrompt(node, "", "");
-    applyPromptText(node, "");
+async function clearLibraryPrompt(node) {
+    const pg = node._pg;
+    if (pg.busy) return;
+    pg.busy = true;
+    try {
+        if (!(await mayLeaveLibrary(node))) return;
+        rememberLibraryPrompt(node, "", "");
+        applyPromptText(node, "");
+    } catch (error) {
+        console.error("[PromptGenerator] Could not clear prompt:", error);
+        toast(String(error.message || error), { severity: "error", summary: "Prompts unavailable" });
+    } finally {
+        pg.busy = false;
+    }
 }
 
 async function stepLibraryPrompt(node, direction) {
     const pg = node._pg;
     if (pg.busy) return;
+    pg.busy = true;
     try {
-        if (!pg.library) await fetchLibrary(node);
+        if (!(await mayLeaveLibrary(node))) return;
         revealNsfw(node);
         const list = libraryList(node);
         if (!list.length) {
@@ -267,6 +293,8 @@ async function stepLibraryPrompt(node, direction) {
     } catch (error) {
         console.error("[PromptGenerator] Could not step saved prompts:", error);
         toast(String(error.message || error), { severity: "error", summary: "Prompts unavailable" });
+    } finally {
+        pg.busy = false;
     }
 }
 
@@ -274,8 +302,11 @@ async function browseLibraryPrompt(node) {
     const pg = node._pg;
     if (pg.busy) return;
     pg.busy = true;
-    const { category, name } = librarySelection(node);
+    let browserOpened = false;
     try {
+        if (!(await mayLeaveLibrary(node))) return;
+        const { category, name } = librarySelection(node);
+        browserOpened = true;
         const picked = await showThumbnailBrowser(node, category, name, {
             title: "Select Prompt",
             endpointPrefix: LIBRARY_ENDPOINT,
@@ -292,41 +323,54 @@ async function browseLibraryPrompt(node) {
         console.error("[PromptGenerator] Prompt selection failed:", error);
         toast(String(error.message || error), { severity: "error", summary: "Prompts unavailable" });
     } finally {
-        try {
-            await loadSystemPrompts(node);
-        } catch (error) {
-            console.warn("[PromptGenerator] Could not restore system prompts.", error);
+        if (browserOpened) {
+            try {
+                await loadSystemPrompts(node);
+            } catch (error) {
+                console.warn("[PromptGenerator] Could not restore system prompts.", error);
+            }
         }
         pg.busy = false;
     }
 }
 
-async function saveLibraryPrompt(node) {
+async function saveLibraryPrompt(node, withinAction = false) {
     const pg = node._pg;
-    if (pg.busy) return;
+    if (pg.busy && !withinAction) return null;
     const text = String(findWidget(node, "prompt")?.value ?? "");
     if (!text.trim()) {
         toast("Write a prompt before saving it.");
         return;
     }
-    pg.busy = true;
-    const { category, name } = librarySelection(node);
+    if (!withinAction) pg.busy = true;
     try {
+        if (!pg.library) await fetchLibrary(node);
+        const { category, name } = librarySelection(node);
         const entry = libraryEntry(node, category, name);
-        const draft = { category, name: name || "New Prompt", text, thumbnail: entry?.thumbnail || null };
+        const initialName = name ? `${name} copy` : "New Prompt";
+        const draft = { category, name: initialName, text, thumbnail: entry?.thumbnail || null };
         if (entry && typeof entry === "object") {
             for (const key of ["loras_a", "loras_b", "loras_c", "loras_d", "trigger_words", "workflow_data", "nsfw", "negative_prompt"]) {
                 if (key in entry) draft[key] = entry[key];
             }
+        }
+        if (entry) {
+            for (const key of ["trigger_words", ...(!draft.workflow_data ? ["loras_a", "loras_b", "loras_c", "loras_d"] : [])]) {
+                if (!(key in draft)) draft[key] = [];
+            }
+            if (entry && selectionIsNsfw(node)) draft.nsfw = true;
         }
         const saved = await openPromptBrowserForSave({
             node,
             currentCategory: category,
             currentPrompt: name,
             title: "Save Prompt",
-            saveButtonText: "Save",
+            saveButtonText: "Save Prompt",
+            saveDraftHint: name
+                ? "A copy is named for you. Change the name to save a new prompt, or use an existing name to update it."
+                : "Choose a name for your prompt, or use an existing name to update it.",
             namePlaceholder: "Prompt name",
-            initialName: name || "New Prompt",
+            initialName,
             saveWithEditPanel: true,
             saveMode: true,
             showNSFWOnOpen: entry?.nsfw === true,
@@ -343,12 +387,20 @@ async function saveLibraryPrompt(node) {
                     name: promptName,
                     text: typeof editedText === "string" ? editedText : text,
                     thumbnail,
+                    prompt_manager_v2: true,
                 };
                 for (const key of ["loras_a", "loras_b", "loras_c", "loras_d", "trigger_words", "workflow_data", "nsfw", "negative_prompt"]) {
                     if (key in edited) payload[key] = edited[key];
                 }
+                if (!entry) {
+                    const targetEntry = libraryEntry(node, targetCategory, promptName);
+                    if (targetEntry && typeof targetEntry === "object") {
+                        for (const key of ["loras_a", "loras_b", "loras_c", "loras_d", "trigger_words", "workflow_data", "nsfw", "negative_prompt"]) {
+                            if (!(key in payload) && key in targetEntry) payload[key] = targetEntry[key];
+                        }
+                    }
+                }
                 const body = buildSavePromptRequestBodyForEndpoint(LIBRARY_ENDPOINT, payload);
-                if ("nsfw" in payload) body.nsfw = payload.nsfw === true;
                 const response = await api.fetchApi(`${LIBRARY_ENDPOINT}/save-prompt`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -356,13 +408,15 @@ async function saveLibraryPrompt(node) {
                 });
                 const result = await response.json();
                 if (!result?.success) return { success: false, error: result?.error || "Could not save the prompt." };
-                if (result.prompts) node._pg.library = result.prompts;
+                if (!result.prompts || typeof result.prompts !== "object") return { success: false, error: "The saved prompt library was not returned." };
+                node._pg.library = result.prompts;
                 rememberLibraryPrompt(node, targetCategory, promptName);
-                applyPromptText(node, payload.text);
+                applyPromptText(node, entryText(libraryEntry(node, targetCategory, promptName)));
                 return { success: true, category: targetCategory, name: promptName };
             },
         });
         if (saved?.success) pg.card.refresh();
+        return saved;
     } catch (error) {
         console.error("[PromptGenerator] Save failed:", error);
         toast(String(error.message || error), { severity: "error", summary: "Could not save the prompt" });
@@ -372,34 +426,38 @@ async function saveLibraryPrompt(node) {
         } catch (error) {
             console.warn("[PromptGenerator] Could not restore system prompts.", error);
         }
-        pg.busy = false;
+        if (!withinAction) pg.busy = false;
     }
 }
 
 function libraryPromptBar(node) {
     ensureCss();
     const bar = el("div", "fbui-field");
-    const plus = button("+", { title: "Save this prompt to Prompt Manager", onClick: () => saveLibraryPrompt(node) });
-    const minus = button("−", { title: "Clear the prompt", onClick: () => clearLibraryPrompt(node) });
-    plus.classList.add("icon", "pg-mini");
-    minus.classList.add("icon", "pg-mini");
     const label = el("span");
     const name = button("", { primary: true, onClick: () => browseLibraryPrompt(node) });
     name.classList.add("pg-name");
     name.append(label);
+    const save = button("", { icon: ICONS.save, title: "Save this prompt to Prompt Manager", onClick: () => saveLibraryPrompt(node) });
+    save.classList.add("pg-save");
+    save.setAttribute("aria-label", "Save current prompt");
     const back = button("", { icon: ICONS.chevronLeft, title: "Previous saved prompt", onClick: () => stepLibraryPrompt(node, -1) });
     const next = button("", { icon: ICONS.chevronRight, title: "Next saved prompt", onClick: () => stepLibraryPrompt(node, 1) });
-    bar.append(plus, minus, name, back, next);
-    return {
+    const clear = button("", { icon: ICONS.close, title: "Clear the prompt", onClick: () => clearLibraryPrompt(node) });
+    bar.append(name, save, back, next, clear);
+    const control = {
         element: bar,
         sync() {
             const { category, name: prompt } = librarySelection(node);
             label.textContent = category && prompt ? `${category} : ${prompt}` : "Select a prompt";
+            save.classList.toggle("dirty", libraryIsDirty(node));
+            save.title = libraryIsDirty(node) ? "Unsaved changes: save this prompt to Prompt Manager" : "Save this prompt to Prompt Manager";
             name.title = category && prompt
                 ? `${category} : ${prompt}\nClick to browse Prompt Manager`
                 : "Click to browse Prompt Manager";
         },
     };
+    node._pg.syncLibraryBar = () => control.sync();
+    return control;
 }
 
 // A multiline widget as the card's text area.
@@ -413,6 +471,7 @@ function textPanel(name, placeholder) {
         area.addEventListener("input", () => {
             if (held()) return;
             card.setWidget(name, area.value, { settle: false });
+            if (name === "prompt") node._pg?.syncLibraryBar?.();
         });
         area.addEventListener("change", () => {
             if (held()) return;

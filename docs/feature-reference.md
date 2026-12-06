@@ -38,6 +38,13 @@ Allows for Saving and Loading prompts quickly using the Prompt Browser UI.
 - The New Prompt Button is practical when you want to clear everything, including LoRAs, and start fresh.
 - The More button allows access to Exporting your Saved Prompt, but also merging another JSON. Be careful.
 
+### Prompt Manager v2
+- Click the prompt selector to browse the library. The disk icon opens the save editor and has a blue outline when the prompt text, LoRAs or trigger words have unsaved edits.
+- The save editor starts with a copy name, so saving a changed prompt does not replace the original. Change the name and category as needed; saving over an existing name requires confirmation.
+- The save icon works even when it is grey, including to save connected LoRAs and trigger words. The arrows step through prompts. When unsaved-change warnings are enabled, opening the browser, switching or clearing offers Save, Discard and Switch, or Cancel. Canceling the browser keeps the draft.
+- The clear icon starts a blank draft without deleting the library entry. Connected inputs remain connected and can contribute LoRAs and trigger words after a run.
+- Right-click the selector to undo LoRA and trigger-word edits. Delete prompts from their browser context menu; import and export libraries from the prompts sidebar.
+
 ### Prompt Manager (Basic)
 A simpler no frills version that supports only Prompts. (This is the OG node)
 - Select category and prompt using a purely comfy UI.
@@ -52,6 +59,7 @@ Allows downloading of 3 different sizes of Unsloth's Qwen 3.5, but users are fre
 
 - Comes with a bundle of pre-made System Prompts. 
 - Use the arrows beside the system prompt name to cycle through saved prompts across categories, or click the name to open Prompt Browser on System Prompts. When loading workflows, legacy names such as `Enhance Prompt (Image)` are matched to current entries. Missing prompts fall back to `Image / Enhance Prompt` (or the first available entry if that default was removed), without changing other widget values.
+- The prompt selector below the text box browses Prompt Manager's saved prompts. Use the disk icon to save (a blue outline marks unsaved text), the arrows to switch, and the clear icon for a blank prompt. When warnings are enabled, unsaved text is protected before browsing, switching or clearing. Saving an existing prompt starts with a copy name and retains its saved LoRAs, trigger words and recipe data.
 - Create your own system prompts with the **Prompt Library Hub** (sidebar) or by clicking the system prompt name
 - I highly recommend using the **rgthree add-on** and enable *"Auto Nest Subdirectories in Menus"*. This will display categories as submenus.
 - Options to output in JSON format and enable Thinking mode.
@@ -88,7 +96,7 @@ The **Prompts** button in ComfyUI's left sidebar opens the Prompt Library Hub (h
 
 Every section has the same three buttons:
 - **Browse & Edit**: opens the Prompt Browser on that library with the Edit tab on.
-- **Import**: merge a file; when entries already exist you choose to keep or overwrite them. Snippets and System Prompts can also be replaced from a file, and System Prompts can restore the built-in defaults (adds back missing built-in prompts without touching yours). Saved Prompt types share one file, so they only merge.
+- **Import**: merge a file, choosing whether to keep or overwrite existing entries, or replace the library from a file. Replacing Saved Prompts replaces the entire shared library, including recipes, Composer setups and layouts. Saved Prompts and System Prompts can also restore missing built-in prompts without overwriting yours.
 - **Export**: pick the categories to export as one JSON file (Snippets export selected prompt groups as a ZIP).
 
 The Prompt Generator's system prompts are stored in *prompt_generator_data.json*, so you can author your own. Built-in prompts added by updates can be brought into your saved system prompts with **Restore defaults**.
