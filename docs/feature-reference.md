@@ -10,6 +10,7 @@ Allows for Saving and Loading prompts quickly using the Prompt Browser UI.
     - If not set, a Pop Up will ask you to select the model to use for generation.
   - Enable Edit mode to enable writing Prompts directly in the Browser.
     - Be sure to save the prompt before generating its thumbnail
+    - Use the load icon on the thumbnail to preview the latest saved Save Image+ output; save the prompt to keep it. For batches, the last saved image is used. Outputs are tracked only while this browser session is open; run a workflow with saving enabled if none is available.
   - Right click provides other options such as:
     - Tagging as NSFW (filtering by default can be enabled in prefs)
     - Moving or Renaming
@@ -52,6 +53,11 @@ A simpler no frills version that supports only Prompts. (This is the OG node)
 - If NSFW filtering is enabled, NSFW Prompts will be hidden.
 - LLM input toggle works similar to full node.
 
+### Simple Prompt Extractor
+- Connect a file-backed VIDEO or an IMAGE directly from Load Image or Load Image+. The node reads embedded metadata and outputs positive and negative prompts and a `MULTI_LORA_STACK` compatible with Multi LoRA Stacker.
+- Images are tensors without embedded metadata, so arbitrary image-processing nodes cannot provide the original file; connect the loader directly. Videos without a file-backed source cannot be extracted.
+- The source file must still exist and contain supported prompt metadata. LoRA slots C and D are available when the embedded recipe provides them.
+
 
 ### Prompt Generator
 Generates prompts with ComfyUI's own text encoders (the Native engine, the default, and the one recommended for memory use). It lists every `.safetensors` in `models/text_encoders`, grouped by folder. Llama.cpp is still available if you prefer a GGUF model.
@@ -60,6 +66,7 @@ Allows downloading of 3 different sizes of Unsloth's Qwen 3.5, but users are fre
 - Comes with a bundle of pre-made System Prompts. 
 - Use the arrows beside the system prompt name to cycle through saved prompts across categories, or click the name to open Prompt Browser on System Prompts. When loading workflows, legacy names such as `Enhance Prompt (Image)` are matched to current entries. Missing prompts fall back to `Image / Enhance Prompt` (or the first available entry if that default was removed), without changing other widget values.
 - The prompt selector below the text box browses Prompt Manager's saved prompts. Use the disk icon to save (a blue outline marks unsaved text), the arrows to switch, and the clear icon for a blank prompt. When warnings are enabled, unsaved text is protected before browsing, switching or clearing. Saving an existing prompt starts with a copy name and retains its saved LoRAs, trigger words and recipe data.
+- The browser and save editor open in the existing **LLM** category when available; otherwise they use the previous category behavior. You can still select another category.
 - Create your own system prompts with the **Prompt Library Hub** (sidebar) or by clicking the system prompt name
 - I highly recommend using the **rgthree add-on** and enable *"Auto Nest Subdirectories in Menus"*. This will display categories as submenus.
 - Options to output in JSON format and enable Thinking mode.

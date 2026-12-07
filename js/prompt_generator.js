@@ -161,6 +161,17 @@ function librarySelection(node) {
     };
 }
 
+function preferredLibraryCategory(node, fallback) {
+    const library = node._pg?.library || {};
+    const llm = Object.keys(library).find((key) => {
+        const category = library[key];
+        return key.trim().toLowerCase() === "llm"
+            && category && typeof category === "object" && !Array.isArray(category)
+            && !(getHideNSFW() === true && category.__meta__?.nsfw === true);
+    });
+    return llm || fallback;
+}
+
 function rememberLibraryPrompt(node, category, name) {
     if (!node.properties) node.properties = {};
     node.properties.pg_prompt_category = String(category || "");
@@ -184,6 +195,18 @@ async function loadManagerPrompts(node) {
     const prompts = await fetchLibrary(node);
     node.prompts = prompts;
     return prompts;
+}
+
+function managerLoaderWithInitialLibrary(prompts) {
+    let initial = prompts;
+    return async (node) => {
+        if (initial) {
+            node.prompts = initial;
+            initial = null;
+            return node.prompts;
+        }
+        return loadManagerPrompts(node);
+    };
 }
 
 function libraryList(node) {
@@ -305,14 +328,20 @@ async function browseLibraryPrompt(node) {
     let browserOpened = false;
     try {
         if (!(await mayLeaveLibrary(node))) return;
+        const library = await fetchLibrary(node);
         const { category, name } = librarySelection(node);
+        const initialCategory = preferredLibraryCategory(node, category);
+        const initialName = initialCategory === category ? name : "";
+        const entries = getCategoryPromptEntries(pg.library[initialCategory], "manager");
+        const showEmptyDefault = initialCategory.trim().toLowerCase() === "llm"
+            && !Object.values(entries).some((entry) => getHideNSFW() !== true || entry?.nsfw !== true);
         browserOpened = true;
-        const picked = await showThumbnailBrowser(node, category, name, {
+        const picked = await showThumbnailBrowser(node, initialCategory, initialName, {
             title: "Select Prompt",
             endpointPrefix: LIBRARY_ENDPOINT,
-            loadPromptsFn: loadManagerPrompts,
+            loadPromptsFn: managerLoaderWithInitialLibrary(library),
             preferenceScope: "manager",
-            filterEmptyCategories: true,
+            filterEmptyCategories: !showEmptyDefault,
             showAllCategoriesToggle: true,
             // One click loads the prompt. Edit mode would take the first click
             // for the side panel and only return the prompt on a second click.
@@ -344,11 +373,12 @@ async function saveLibraryPrompt(node, withinAction = false) {
     }
     if (!withinAction) pg.busy = true;
     try {
-        if (!pg.library) await fetchLibrary(node);
+        const library = await fetchLibrary(node);
         const { category, name } = librarySelection(node);
         const entry = libraryEntry(node, category, name);
+        const initialCategory = preferredLibraryCategory(node, category);
         const initialName = name ? `${name} copy` : "New Prompt";
-        const draft = { category, name: initialName, text, thumbnail: entry?.thumbnail || null };
+        const draft = { category: initialCategory, name: initialName, text, thumbnail: entry?.thumbnail || null };
         if (entry && typeof entry === "object") {
             for (const key of ["loras_a", "loras_b", "loras_c", "loras_d", "trigger_words", "workflow_data", "nsfw", "negative_prompt"]) {
                 if (key in entry) draft[key] = entry[key];
@@ -362,8 +392,8 @@ async function saveLibraryPrompt(node, withinAction = false) {
         }
         const saved = await openPromptBrowserForSave({
             node,
-            currentCategory: category,
-            currentPrompt: name,
+            currentCategory: initialCategory,
+            currentPrompt: initialCategory === category ? name : "",
             title: "Save Prompt",
             saveButtonText: "Save Prompt",
             saveDraftHint: name
@@ -376,7 +406,7 @@ async function saveLibraryPrompt(node, withinAction = false) {
             showNSFWOnOpen: entry?.nsfw === true,
             saveDraft: draft,
             endpointPrefix: LIBRARY_ENDPOINT,
-            loadPromptsFn: loadManagerPrompts,
+            loadPromptsFn: managerLoaderWithInitialLibrary(library),
             showAllCategoriesToggle: true,
             onSave: async ({ category: target, name: saveName, text: editedText, thumbnail, ...edited }) => {
                 const promptName = String(saveName || "").trim();

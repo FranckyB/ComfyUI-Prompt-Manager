@@ -6,6 +6,7 @@ import { button, ICONS } from "./fbui/controls.js";
 import { el } from "./fbui/dom.js";
 import { confirm, openMenu, openModal, prompt } from "./fbui/modal.js";
 import { ensureKitCss, FONT, RADIUS, RADIUS_CARD, ROW_HEIGHT, T, Z_MENU, Z_MODAL } from "./fbui/theme.js";
+import { readClipboardImageFile, resizeImageToThumbnail } from "./prompt_thumbnail_clipboard.js";
 import {
     buildSavePromptRequestBodyForEndpoint,
     getCategoryPromptEntriesForEndpoint,
@@ -624,38 +625,6 @@ async function deletePromptEntry(node, category, promptName, endpointPrefix = "/
     }
 }
 
-function resizeImageToThumbnail(file, minSize = 200) {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-            const img = new Image();
-            img.onload = () => {
-                let width = img.width;
-                let height = img.height;
-                const minDim = Math.min(width, height);
-
-                if (minDim > minSize) {
-                    const scale = minSize / minDim;
-                    width = Math.round(width * scale);
-                    height = Math.round(height * scale);
-                }
-
-                const canvas = document.createElement('canvas');
-                canvas.width = width;
-                canvas.height = height;
-                const ctx = canvas.getContext('2d');
-                ctx.drawImage(img, 0, 0, width, height);
-
-                resolve(canvas.toDataURL('image/jpeg', 0.85));
-            };
-            img.onerror = reject;
-            img.src = e.target.result;
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-    });
-}
-
 function resizeImageToCoverDataUrl(file, outputSize = 64, outputType = "image/png", quality = 0.92) {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -692,18 +661,6 @@ function resizeImageToCoverDataUrl(file, outputSize = 64, outputType = "image/pn
         reader.onerror = reject;
         reader.readAsDataURL(file);
     });
-}
-
-async function readClipboardImageFile() {
-    const items = await navigator.clipboard.read();
-    for (const item of items) {
-        for (const type of item.types) {
-            if (!type.startsWith("image/")) continue;
-            const blob = await item.getType(type);
-            return new File([blob], "clipboard-image", { type: blob.type || type });
-        }
-    }
-    return null;
 }
 
 function _attachThumbnailDropHandlers(element, node, category, promptName, onUpdate, endpointPrefix = "/prompt-manager-advanced") {

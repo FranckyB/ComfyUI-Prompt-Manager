@@ -12,7 +12,7 @@ const stubs = {
   "./fbui/dom.js": 'export const chainCallback = () => {}, el = (...args) => globalThis.__pg.el(...args), keepKeyInField = () => {};',
   "./fbui/theme.js": 'export const FONT = "", ROW_HEIGHT = 24, T = {brand:"#4299e1"};',
   "./fbui/widgets.js": 'export const findWidget = (node, name) => node.widgets.find(w => w.name === name), hideInputsInDef = () => {}, hideWidget = () => {};',
-  "./prompt_browser.js": 'export const getHideNSFW = () => false, openPromptBrowserForSave = (...args) => globalThis.__pg.save(...args), setHideNSFW = () => {}, showThumbnailBrowser = (...args) => globalThis.__pg.browse(...args);',
+  "./prompt_browser.js": 'export const getHideNSFW = () => globalThis.__pg.hideNSFW === true, openPromptBrowserForSave = (...args) => globalThis.__pg.save(...args), setHideNSFW = () => {}, showThumbnailBrowser = (...args) => globalThis.__pg.browse(...args);',
   "./prompt_unsaved.js": 'export const mayLeavePrompt = (...args) => globalThis.__pg.leave(...args);',
 };
 export async function resolve(specifier, context, next) {
@@ -66,6 +66,7 @@ function setup({ text = "saved", selected = true } = {}) {
     setWidget(name, value) { node.widgets.find((item) => item.name === name).value = value; },
   };
   ui.toasts = [];
+  ui.hideNSFW = false;
   ui.leave = async (dirty) => { ui.dirty = dirty; return true; };
   ui.browse = async () => null;
   ui.save = async () => null;
@@ -136,7 +137,7 @@ test("save defaults to a copy and carries recipe metadata and NSFW category", as
       request = JSON.parse(options.body);
       return { ok: true, json: async () => ({ success: true, prompts: { A: { "One copy": { prompt: "edited" } } } }) };
     }
-    return { ok: true, json: async () => ({}) };
+    return { ok: true, json: async () => node._pg.library };
   };
   ui.save = async (options) => {
     assert.equal(options.initialName, "One copy");
@@ -178,7 +179,7 @@ test("saving a new draft over an existing entry retains that entry's metadata", 
       request = JSON.parse(options.body);
       return { ok: true, json: async () => ({ success: true, prompts: { A: { One: { prompt: "new text" } } } }) };
     }
-    return { ok: true, json: async () => ({}) };
+    return { ok: true, json: async () => node._pg.library };
   };
   ui.save = async (options) => options.onSave({ ...options.saveDraft, category: "A", name: "One" });
   await saveLibraryPrompt(node);
@@ -201,4 +202,92 @@ test("save cancellation and failures do not open the browser or replace the draf
   assert.equal(node.widgets[0].value, "edited");
   assert.equal(ui.toasts.length, 1);
   assert.equal(node._pg.busy, false);
+});
+
+test("browser opens a freshly loaded LLM category without selecting a namesake", async () => {
+  const node = setup();
+  const refreshed = { A: node._pg.library.A, llm: { One: { prompt: "different" } } };
+  let fetches = 0;
+  ui.fetch = async (url) => {
+    if (!url.includes("prompt-generator")) fetches++;
+    return { ok: true, json: async () => url.includes("prompt-generator") ? {} : refreshed };
+  };
+  ui.browse = async (browserNode, category, name, options) => {
+    assert.equal(category, "llm");
+    assert.equal(name, "");
+    assert.equal(options.filterEmptyCategories, true);
+    await options.loadPromptsFn(browserNode);
+    assert.equal(browserNode.prompts, refreshed);
+    assert.equal(fetches, 1);
+    await options.loadPromptsFn(browserNode);
+    assert.equal(fetches, 2);
+    return null;
+  };
+  await browseLibraryPrompt(node);
+  assert.equal(node.properties.pg_prompt_category, "A");
+});
+
+test("a hidden NSFW LLM category does not reveal NSFW content", async () => {
+  const node = setup();
+  node._pg.library.LLM = { __meta__: { nsfw: true }, One: { prompt: "hidden" } };
+  ui.hideNSFW = true;
+  ui.browse = async (_node, category, name) => {
+    assert.equal(category, "A");
+    assert.equal(name, "One");
+    return null;
+  };
+  await browseLibraryPrompt(node);
+});
+
+test("empty LLM remains visible and the fallback preserves the selection", async () => {
+  const node = setup();
+  const library = node._pg.library;
+  library.LLM = { __meta__: {} };
+  ui.browse = async (_node, category, name, options) => {
+    assert.equal(category, "LLM");
+    assert.equal(name, "");
+    assert.equal(options.filterEmptyCategories, false);
+    return null;
+  };
+  await browseLibraryPrompt(node);
+  delete library.LLM;
+  ui.browse = async (_node, category, name, options) => {
+    assert.equal(category, "A");
+    assert.equal(name, "One");
+    assert.equal(options.filterEmptyCategories, true);
+    return null;
+  };
+  await browseLibraryPrompt(node);
+});
+
+test("save defaults to LLM while retaining the original prompt's copy metadata", async () => {
+  const node = setup({ text: "edited" });
+  node._pg.library.A.One = { prompt: "saved", thumbnail: "thumb", workflow_data: { version: 2 }, negative_prompt: "bad" };
+  const refreshed = { ...node._pg.library, LLM: { One: { prompt: "different" } } };
+  ui.fetch = async (url) => ({ ok: true, json: async () => url.includes("prompt-generator") ? {} : refreshed });
+  ui.save = async (options) => {
+    assert.equal(options.currentCategory, "LLM");
+    assert.equal(options.currentPrompt, "");
+    assert.equal(options.initialName, "One copy");
+    assert.equal(options.saveDraft.category, "LLM");
+    assert.equal(options.saveDraft.thumbnail, "thumb");
+    assert.deepEqual(options.saveDraft.workflow_data, { version: 2 });
+    assert.equal(options.saveDraft.negative_prompt, "bad");
+    return null;
+  };
+  await saveLibraryPrompt(node);
+  assert.equal(node.properties.pg_prompt_category, "A");
+});
+
+test("save keeps selected category and name when LLM is absent or already selected", async () => {
+  const node = setup();
+  ui.save = async (options) => {
+    assert.equal(options.currentCategory, node.properties.pg_prompt_category);
+    assert.equal(options.currentPrompt, "One");
+    return null;
+  };
+  await saveLibraryPrompt(node);
+  node._pg.library.LLM = { One: { prompt: "saved" } };
+  node.properties.pg_prompt_category = "LLM";
+  await saveLibraryPrompt(node);
 });

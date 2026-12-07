@@ -24,6 +24,7 @@ from .nodes.prompt_generator import PromptGenerator, PromptGeneratorDataStore
 from .nodes.prompt_generator_options import PromptGenOptions
 from .nodes.prompt_generator_kill_switch import PromptGeneratorKillSwitch
 from .nodes.prompt_extractor import PromptExtractor
+from .nodes.simple_prompt_extractor import SimplePromptExtractor
 from .nodes.prompt_layout_builder import PromptLayoutBuilder, BboxConverter
 from .nodes.prompt_extractor import WorkflowExtractor as RecipeExtractor
 from .nodes.recipe_builder import RecipeBuilder
@@ -44,6 +45,7 @@ NODE_CLASS_MAPPINGS = {
     "PromptGenOptions":          PromptGenOptions,
     "PromptGeneratorKillSwitch": PromptGeneratorKillSwitch,
     "PromptExtractor":           PromptExtractor,
+    "SimplePromptExtractor":     SimplePromptExtractor,
     "PromptLayoutBuilder":       PromptLayoutBuilder,
     "BboxConverter":             BboxConverter,
     "RecipeExtractor":           RecipeExtractor,
@@ -69,6 +71,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "PromptGenOptions":           "Prompt Generator Options",
     "PromptGeneratorKillSwitch":  "Prompt Generator Kill Switch",
     "PromptExtractor":            "Prompt Extractor",
+    "SimplePromptExtractor":      "Simple Prompt Extractor",
     "PromptLayoutBuilder":        "Prompt Layout Builder",
     "BboxConverter":              "Bbox Converter",
     "RecipeExtractor":            "Recipe Extractor",

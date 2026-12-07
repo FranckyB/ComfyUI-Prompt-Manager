@@ -1124,13 +1124,12 @@ def resolve_model_path(model_name):
     return sanitized_name, False
 
 
-def extract_metadata_from_png(file_path):
+def extract_metadata_from_png(file_path, use_cache=True):
     """Extract workflow/prompt metadata from PNG file (cached from JavaScript)"""
     try:
         # Try to get relative path from input or output directory (matches JavaScript cache keys)
         input_dir = folder_paths.get_input_directory()
         output_dir = folder_paths.get_output_directory()
-        use_cache = True
         if file_path.startswith(input_dir):
             cache_key = os.path.relpath(file_path, input_dir).replace('\\', '/')
         elif file_path.startswith(output_dir):
@@ -1231,7 +1230,7 @@ def extract_metadata_from_png(file_path):
         return None, None
 
 
-def extract_metadata_from_jpeg(file_path):
+def extract_metadata_from_jpeg(file_path, use_cache=True):
     """Extract workflow/prompt metadata from JPEG/WebP file (cached from JavaScript)"""
     try:
         # Try to get relative path from input or output directory (matches JavaScript cache keys)
@@ -1245,7 +1244,7 @@ def extract_metadata_from_jpeg(file_path):
             cache_key = os.path.basename(file_path)
 
         # Check if metadata was cached by JavaScript
-        if cache_key in _file_metadata_cache:
+        if use_cache and cache_key in _file_metadata_cache:
             metadata = _file_metadata_cache[cache_key]
             print(f"[PromptExtractor] Using cached JPEG/WebP metadata for: {cache_key}")
 
@@ -1380,7 +1379,7 @@ def extract_metadata_from_json(file_path):
         return None, None
 
 
-def extract_metadata_from_video(file_path):
+def extract_metadata_from_video(file_path, use_cache=True):
     """Extract workflow/prompt metadata from video file (cached from JavaScript)"""
     try:
         # Get the relative path from input or output directory to match JavaScript cache keys
@@ -1394,7 +1393,7 @@ def extract_metadata_from_video(file_path):
             cache_key = os.path.basename(file_path)
 
         # Check if metadata was cached by JavaScript
-        if cache_key in _file_metadata_cache:
+        if use_cache and cache_key in _file_metadata_cache:
             metadata = _file_metadata_cache[cache_key]
 
             # Parse the cached metadata
@@ -1447,7 +1446,7 @@ def extract_metadata_from_video(file_path):
                 if result.returncode == 0:
                     ffprobe_data = json.loads(result.stdout)
                     if 'format' in ffprobe_data and 'tags' in ffprobe_data['format']:
-                        tags = ffprobe_data['format']['tags']
+                        tags = {str(key).lower(): value for key, value in ffprobe_data['format']['tags'].items()}
 
                         prompt_val = None
                         workflow_val = None
@@ -1487,10 +1486,11 @@ def extract_metadata_from_video(file_path):
                         if prompt_val or workflow_val:
                             print("[PromptExtractor] Successfully extracted metadata using ffprobe")
                             # Cache it for next time
-                            _file_metadata_cache[cache_key] = {
-                                'prompt': prompt_val,
-                                'workflow': workflow_val
-                            }
+                            if use_cache:
+                                _file_metadata_cache[cache_key] = {
+                                    'prompt': prompt_val,
+                                    'workflow': workflow_val
+                                }
                             return prompt_val, workflow_val
 
                 print("[PromptExtractor] No metadata found in video with ffprobe")
@@ -3989,7 +3989,7 @@ class PromptExtractor:
     def VALIDATE_INPUTS(cls, **kwargs):
         return True
 
-    def extract(self, image="", source_folder="input", frame_position=0.0, use_lora_input_only=False, lora_stack_a=None, lora_stack_b=None, video=None, unique_id=None, extra_pnginfo=None, prompt=None):
+    def extract(self, image="", source_folder="input", frame_position=0.0, use_lora_input_only=False, lora_stack_a=None, lora_stack_b=None, video=None, unique_id=None, extra_pnginfo=None, prompt=None, fresh_source_metadata=False, include_image=True):
         """Extract prompts and LoRAs from the specified file (or connected video)."""
 
         # Handle None for frame_position (workflow compatibility)
@@ -4077,42 +4077,44 @@ class PromptExtractor:
 
             # Extract based on file type
             if ext == '.png':
-                prompt_data, workflow_data = extract_metadata_from_png(resolved_path)
-                image_tensor = load_image_as_tensor(resolved_path)
+                prompt_data, workflow_data = extract_metadata_from_png(resolved_path, use_cache=not fresh_source_metadata)
+                if include_image:
+                    image_tensor = load_image_as_tensor(resolved_path)
 
             elif ext in ['.jpg', '.jpeg', '.webp']:
-                prompt_data, workflow_data = extract_metadata_from_jpeg(resolved_path)
-                image_tensor = load_image_as_tensor(resolved_path)
+                prompt_data, workflow_data = extract_metadata_from_jpeg(resolved_path, use_cache=not fresh_source_metadata)
+                if include_image:
+                    image_tensor = load_image_as_tensor(resolved_path)
 
             elif ext == '.json':
                 prompt_data, workflow_data = extract_metadata_from_json(resolved_path)
                 print(f"[PromptExtractor] JSON extraction: prompt_data={prompt_data is not None}, workflow_data={workflow_data is not None}")
                 # No image for JSON files
 
-            elif ext in ['.mp4', '.webm', '.mov', '.avi']:
-                prompt_data, workflow_data = extract_metadata_from_video(resolved_path)
-                # Get frame cached by JavaScript at the specified position
-                # Get relative path from base directory to match JavaScript cache keys
-                if source_folder == "output":
-                    base_dir = folder_paths.get_output_directory()
-                else:
-                    base_dir = folder_paths.get_input_directory()
-                if resolved_path.startswith(base_dir):
-                    relative_path = os.path.relpath(resolved_path, base_dir)
-                    relative_path = relative_path.replace('\\', '/')  # Normalize to forward slashes
-                else:
-                    relative_path = os.path.basename(resolved_path)
+            elif ext in VIDEO_EXTS:
+                prompt_data, workflow_data = extract_metadata_from_video(resolved_path, use_cache=not fresh_source_metadata)
+                if include_image:
+                    # Get relative path to match JavaScript frame cache keys
+                    if source_folder == "output":
+                        base_dir = folder_paths.get_output_directory()
+                    else:
+                        base_dir = folder_paths.get_input_directory()
+                    if resolved_path.startswith(base_dir):
+                        relative_path = os.path.relpath(resolved_path, base_dir)
+                        relative_path = relative_path.replace('\\', '/')
+                    else:
+                        relative_path = os.path.basename(resolved_path)
 
-                # Prefer PyAV for frame extraction (accurate frame_position, handles H265/yuv444)
-                image_tensor = extract_video_frame_av_to_tensor(resolved_path, frame_position)
+                    # Prefer PyAV for frame extraction (accurate frame_position, handles H265/yuv444)
+                    image_tensor = extract_video_frame_av_to_tensor(resolved_path, frame_position)
 
-                # Fall back to JS-cached frame if PyAV unavailable
-                if image_tensor is None:
-                    image_tensor = get_cached_video_frame(relative_path, frame_position)
+                    # Fall back to JS-cached frame if PyAV unavailable
+                    if image_tensor is None:
+                        image_tensor = get_cached_video_frame(relative_path, frame_position)
 
-                # Last resort: placeholder
-                if image_tensor is None:
-                    image_tensor = get_placeholder_image_tensor()
+                    # Last resort: placeholder
+                    if image_tensor is None:
+                        image_tensor = get_placeholder_image_tensor()
 
             # Parse the extracted data
             if prompt_data or workflow_data:
@@ -4490,8 +4492,8 @@ class PromptExtractor:
                     else:  # Linux/Mac
                         lora_path = lora_path.replace('\\', '/')
                     lora_name = os.path.basename(lora_path)
-                    model_strength = lora['model_strength']
-                    clip_strength = lora['clip_strength']
+                    model_strength = lora.get('model_strength', lora.get('strength', 1.0))
+                    clip_strength = lora.get('clip_strength', model_strength)
 
                     # PromptManagerAdvanced handles matching to actual files
                     extracted_lora_stack_a.append((lora_path, model_strength, clip_strength))
@@ -4509,8 +4511,8 @@ class PromptExtractor:
                     else:  # Linux/Mac
                         lora_path = lora_path.replace('\\', '/')
                     lora_name = os.path.basename(lora_path)
-                    model_strength = lora['model_strength']
-                    clip_strength = lora['clip_strength']
+                    model_strength = lora.get('model_strength', lora.get('strength', 1.0))
+                    clip_strength = lora.get('clip_strength', model_strength)
 
                     # PromptManagerAdvanced handles matching to actual files
                     extracted_lora_stack_b.append((lora_path, model_strength, clip_strength))
@@ -4612,7 +4614,7 @@ class PromptExtractor:
             workflow_data = ensure_v2_recipe_data(workflow_data, source="PromptExtractor")
 
         # Provide placeholder image tensor if none loaded (e.g., for JSON files)
-        if image_tensor is None:
+        if include_image and image_tensor is None:
             image_tensor = get_placeholder_image_tensor()
 
         # Ensure strings are never empty - ComfyUI treats "" as "no connection"
