@@ -4,6 +4,6 @@ import { installAppearance } from "./fbui/appearance.js";
 import { installPassthrough } from "./fbui/passthrough.js";
 import { ensureKitCss } from "./fbui/theme.js";
 
-installAppearance({ settingsPrefix: "PromptManager", category: "Prompt Manager" });
+installAppearance({ settingsPrefix: "PromptManager" });
 ensureKitCss();
 installPassthrough();

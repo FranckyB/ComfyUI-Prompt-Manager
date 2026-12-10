@@ -3,7 +3,7 @@
 // the canvas.
 import { el } from "./dom.js";
 import { button, ICONS } from "./controls.js";
-import { ensureKitCss, T, Z_MODAL } from "./theme.js";
+import { ensureKitCss, T, themePackElement, Z_MODAL } from "./theme.js";
 
 // Open modals, newest last: Escape closes only the top one.
 const stack = [];
@@ -11,14 +11,15 @@ const stack = [];
 // Whether a kit modal, menu or viewer is open: node shortcuts stand aside.
 export const modalOpen = () => stack.length > 0;
 
-// openModal({ title, body, footer, width, height, closable, closeOnBackdrop, onClose }) -> { overlay, modal, body, close, isTop }.
+// openModal({ title, body, footer, width, height, closable, closeOnBackdrop, onClose, source }) -> { overlay, modal, body, close, isTop }.
 // `body` and `footer` are elements (or arrays of elements). closable: false
 // takes away the close button, Escape and the backdrop click, for a dialog
 // that must end with one of its own buttons. closeOnBackdrop: false keeps the
 // close button and Escape but prevents a backdrop click from closing it.
-export function openModal({ title = "", body = null, footer = null, width = null, height = null, closable = true, closeOnBackdrop = true, onClose = null } = {}) {
+export function openModal({ title = "", body = null, footer = null, width = null, height = null, closable = true, closeOnBackdrop = true, onClose = null, source = null } = {}) {
   ensureKitCss();
   const overlay = el("div", "fbui-overlay");
+  themePackElement(overlay, source);
   const modal = el("div", "fbui-modal");
   const size = (value) => (typeof value === "number" ? `${value}px` : value);
   if (width) modal.style.width = size(width);
@@ -108,10 +109,11 @@ export function confirm({ title = "Are you sure?", message = "", confirmText = "
 // openMenu(clientX, clientY, [{ label, action, disabled, danger } | null]) at
 // the pointer (null: a separator), kept inside the viewport; closes on pick
 // or any outside press.
-export function openMenu(x, y, items) {
+export function openMenu(x, y, items, { source = null } = {}) {
   ensureKitCss();
   document.querySelector(".fbui-menu")?.remove();
   const menu = el("div", "fbui-menu");
+  themePackElement(menu, source);
   const close = () => {
     menu.remove();
     document.removeEventListener("pointerdown", outside, true);
@@ -159,10 +161,11 @@ export function openMenu(x, y, items) {
 // plays the keys seek it instead), Esc or a click on the dark closes. `fallback` is an image URL shown when the browser cannot
 // play a video. With `step(direction)` the caller does the stepping instead
 // and returns the item to show (null to stay); `where` labels its position.
-export function openViewer(items, index = 0, { step = null } = {}) {
+export function openViewer(items, index = 0, { step = null, source = null } = {}) {
   ensureKitCss();
   if (!items.length) return;
   const root = el("div", "fbui-viewer");
+  themePackElement(root, source);
   const stage = el("div", "stage");
   const name = el("div", "name");
   const where = el("div", "where");

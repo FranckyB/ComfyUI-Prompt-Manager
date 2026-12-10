@@ -21,6 +21,8 @@ const ENGINE_TITLES = {
     native: "ComfyUI runs a .safetensors text encoder from models/text_encoders itself. Recommended: Comfy manages its memory.",
     llama: "A llama.cpp server runs a GGUF model.",
 };
+const GENERATOR_SETTINGS = ["use_model_default_sampling", "temperature", "top_k", "top_p", "min_p", "repeat_penalty", "context_size", "max_length", "gpu_device", "show_everything_in_console"];
+const MAX_IMAGES = 10;
 
 const GUIDE = [
     "Pick a system prompt with ◀ ▶ or click its name to browse them.",
@@ -30,6 +32,8 @@ const GUIDE = [
     ["Llama", "a llama.cpp server runs a GGUF model, if you prefer that."],
     ["Unload after", "drop the native model, or stop the llama server, when the run ends."],
     ["Clear VRAM", "free VRAM before and after a Llama run."],
+    ["Model sampling", "turn off to set sampling parameters yourself."],
+    "Connect an image to reveal the next image input; each input also accepts a batch.",
 ];
 
 function ensureCss() {
@@ -603,6 +607,39 @@ function encoderGroup(value) {
 }
 
 const isNative = (node) => findWidget(node, "engine")?.value === "native";
+const customSampling = (values) => values.use_model_default_sampling === false;
+
+function migrateMaxLength(node) {
+    const widget = findWidget(node, "max_length");
+    if (widget?.value === 0) widget.value = 4096;
+}
+
+function syncImageInputs(node) {
+    if (!Array.isArray(node.inputs)) return;
+    const legacy = node.inputs.find((input) => (input.name === "images" || input.name === "image") && input.link != null);
+    if (legacy) {
+        const first = node.inputs.findIndex((input) => input.name === "image_1");
+        if (first < 0 || node.inputs[first].link == null) {
+            if (first >= 0) node.removeInput(first);
+            legacy.name = "image_1";
+            legacy.localized_name = "image_1";
+        }
+    }
+    for (let i = node.inputs.length - 1; i >= 0; i--) {
+        const input = node.inputs[i];
+        if (input.name === "options" || (["images", "image"].includes(input.name) && input.link == null)) node.removeInput(i);
+    }
+    const numbered = () => node.inputs.filter((input) => /^image_[1-9]\d*$/.test(input.name));
+    const highestLinked = Math.max(0, ...numbered().filter((input) => input.link != null).map((input) => Number(input.name.slice(6))));
+    const last = Math.min(MAX_IMAGES, highestLinked + 1);
+    for (let i = node.inputs.length - 1; i >= 0; i--) {
+        const input = node.inputs[i];
+        if (/^image_[1-9]\d*$/.test(input.name) && Number(input.name.slice(6)) > last && input.link == null) node.removeInput(i);
+    }
+    for (let i = 1; i <= last; i++) {
+        if (!node.inputs.some((input) => input.name === `image_${i}`)) node.addInput(`image_${i}`, "IMAGE");
+    }
+}
 
 // ---------------------------------------------------------------- node
 
@@ -640,6 +677,14 @@ function setupNode(node) {
                 ),
             },
             { group: "options", pair: ["seed", "control_after_generate"], label: "Seed" },
+            { group: "options", widget: "use_model_default_sampling", label: "Model sampling" },
+            { group: "options", widget: "temperature", label: "Temperature", when: customSampling },
+            { group: "options", pair: ["top_k", "top_p"], label: "Top K · P", when: customSampling },
+            { group: "options", pair: ["min_p", "repeat_penalty"], label: "Min P · Rep", when: customSampling },
+            { group: "options", widget: "context_size", label: "Context", when: (values) => values.engine !== "native" },
+            { group: "options", widget: "max_length", label: "Max length", when: (values) => values.engine === "native" },
+            { group: "options", widget: "gpu_device", label: "GPU", kind: "text", placeholder: "system default", when: (values) => values.engine !== "native" },
+            { group: "options", widget: "show_everything_in_console", label: "Show console" },
             { panel: systemPromptBar, height: ROW_HEIGHT },
             { panel: textPanel("prompt", "Enter prompt…"), grow: true, height: TEXT_MIN_HEIGHT, widgets: ["prompt"] },
             { panel: libraryPromptBar, height: ROW_HEIGHT },
@@ -649,7 +694,11 @@ function setupNode(node) {
     // The bar is a panel, so a new pick redraws the card here.
     chainCallback(findWidget(node, "system_prompt"), "callback", () => pg.card.refresh());
     helpBadge(node, GUIDE);
+    syncImageInputs(node);
+    chainCallback(node, "onConnectionsChange", () => queueMicrotask(() => syncImageInputs(node)));
     chainCallback(node, "onConfigure", () => {
+        syncImageInputs(node);
+        migrateMaxLength(node);
         applyNativeEncoderChoices(node);
         // Legacy labels such as "Enhance Prompt (Image)" migrate at once so an immediate queue never sends them.
         const widget = findWidget(node, "system_prompt");
@@ -664,119 +713,11 @@ function setupNode(node) {
     });
 }
 
-// ---------------------------------------------------------------- options node
-
-const OPTIONS_NAME = "PromptGenOptions";
-const OPTIONS_WIDGETS = ["model", "system_prompt_mode", "system_prompt", "use_model_default_sampling", "temperature", "top_k", "top_p", "min_p", "repeat_penalty", "context_size", "max_length", "gpu_device", "show_everything_in_console"];
-const OPTIONS_GUIDE = [
-    "Connect it to the Prompt Generator's options input.",
-    ["Instructions", "replace the system prompt with the text below, or add it after."],
-    ["Model sampling", "on: the model's own settings; off: the ones shown below it."],
-    ["Llama", "context size and GPU for llama.cpp."],
-    ["Native", "the longest answer, in tokens, for a native text encoder."],
-    "image2 … image5 add pictures after the Prompt Generator's images.",
-];
-const custom = (values) => values.use_model_default_sampling === false;
-
-function setupOptionsNode(node) {
-    ensureCss();
-    // The model moved to the Prompt Generator; old workflows still pass theirs through.
-    hideWidget(findWidget(node, "model"));
-    mountCard(node, {
-        minWidth: 320,
-        rows: [
-            { widget: "system_prompt_mode", label: "Instructions", kind: "segment", labels: { replace: "Replace", append: "Append" } },
-            { panel: textPanel("system_prompt", (values) => (values.system_prompt_mode === "append" ? "Added after the system prompt…" : "Replaces the system prompt…")), grow: true, height: TEXT_MIN_HEIGHT, widgets: ["system_prompt"] },
-            { widget: "use_model_default_sampling", label: "Model sampling" },
-            { widget: "temperature", label: "Temperature", when: custom },
-            { pair: ["top_k", "top_p"], label: "Top K · P", when: custom },
-            { pair: ["min_p", "repeat_penalty"], label: "Min P · Rep", when: custom },
-            { section: "Llama" },
-            { widget: "context_size", label: "Context" },
-            { widget: "gpu_device", label: "GPU", kind: "text", placeholder: "system default" },
-            { section: "Native" },
-            { widget: "max_length", label: "Max length" },
-            { section: "Console" },
-            { widget: "show_everything_in_console", label: "Show all" },
-        ],
-    });
-    helpBadge(node, OPTIONS_GUIDE);
-}
-
-function migrateLegacyPromptGenOptionsWidgets(node) {
-    if (!node?.widgets || node.widgets.length === 0) {
-        return false;
-    }
-
-    const byName = (name) => node.widgets.find(w => w.name === name);
-    const modeWidget = byName("system_prompt_mode");
-    const systemPromptWidget = byName("system_prompt");
-    const useDefaultWidget = byName("use_model_default_sampling");
-    const temperatureWidget = byName("temperature");
-    const topKWidget = byName("top_k");
-    const topPWidget = byName("top_p");
-    const minPWidget = byName("min_p");
-    const repeatPenaltyWidget = byName("repeat_penalty");
-    const contextSizeWidget = byName("context_size");
-    const showConsoleWidget = byName("show_everything_in_console");
-
-    if (!modeWidget || !systemPromptWidget || !useDefaultWidget || !temperatureWidget ||
-        !topKWidget || !topPWidget || !minPWidget || !repeatPenaltyWidget ||
-        !contextSizeWidget || !showConsoleWidget) {
-        return false;
-    }
-
-    const modeIsValid = modeWidget.value === "replace" || modeWidget.value === "append";
-    const looksLegacyShape = typeof systemPromptWidget.value === "boolean" && typeof useDefaultWidget.value === "number";
-
-    if (modeIsValid && !looksLegacyShape) {
-        return false;
-    }
-
-    const oldSystemPrompt = modeWidget.value;
-    const oldUseDefaultSampling = systemPromptWidget.value;
-    const oldTemperature = useDefaultWidget.value;
-    const oldTopK = temperatureWidget.value;
-    const oldTopP = topPWidget.value;
-    const oldMinP = topPWidget.value;
-    const oldRepeatPenalty = repeatPenaltyWidget.value;
-    const oldContextSize = contextSizeWidget.value;
-    const oldShowInConsole = showConsoleWidget.value;
-
-    modeWidget.value = "replace";
-    systemPromptWidget.value = typeof oldSystemPrompt === "string" ? oldSystemPrompt : "";
-    useDefaultWidget.value = Boolean(oldUseDefaultSampling);
-    temperatureWidget.value = Number(oldTemperature);
-    topKWidget.value = Number.isFinite(Number(oldTopK)) ? Math.round(Number(oldTopK)) : oldTopK;
-    topPWidget.value = Number(oldTopP);
-    minPWidget.value = Number(oldMinP);
-    repeatPenaltyWidget.value = Number(oldRepeatPenalty);
-    contextSizeWidget.value = Number.isFinite(Number(oldContextSize)) ? Math.round(Number(oldContextSize)) : oldContextSize;
-    showConsoleWidget.value = Boolean(oldShowInConsole);
-
-    node.serialize_widgets = true;
-    app.graph.setDirtyCanvas(true, true);
-    console.log("[PromptManager] Migrated legacy PromptGenOptions widget order for workflow compatibility.");
-    return true;
-}
-
 app.registerExtension({
     name: "comfyui-prompt-manager.generator",
     async beforeRegisterNodeDef(nodeType, nodeData, app) {
-        if (nodeData.name === OPTIONS_NAME) {
-            hideInputsInDef(nodeData, OPTIONS_WIDGETS);
-            chainCallback(nodeType.prototype, "onNodeCreated", function () {
-                migrateLegacyPromptGenOptionsWidgets(this);
-                setupOptionsNode(this);
-                this.setSize([380, 460]);
-            });
-            chainCallback(nodeType.prototype, "onConfigure", function () {
-                migrateLegacyPromptGenOptionsWidgets(this);
-            });
-        }
-
         if (nodeData.name === NODE_NAME) {
-            hideInputsInDef(nodeData, ["system_prompt", "prompt", "engine", "model", "text_encoder", "format_as_json", "enable_thinking", "stop_server_after", "clear_vram_on_run", "seed"]);
+            hideInputsInDef(nodeData, ["system_prompt", "prompt", "engine", "model", "text_encoder", "format_as_json", "enable_thinking", "stop_server_after", "clear_vram_on_run", "seed", ...GENERATOR_SETTINGS]);
             chainCallback(nodeType.prototype, "onNodeCreated", function () {
                 setupNode(this);
                 this.setSize([420, 520]);

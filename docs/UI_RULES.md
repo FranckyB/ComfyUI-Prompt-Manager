@@ -9,7 +9,8 @@ These rules apply to FBnodes, Prompt Manager and H3RefModPicker. Each pack ships
 - A stage may add a full-screen view or editor: a `.fbui-stage-tools` button opens it through the kit modal layer — `openViewer` for media, `openModal` from `fbui/modal.js` for a node's own DOM, as Save Image+ in preview mode and the Video Review node do. While it is open the card shows a placeholder in place of the panel, and the same button state closes it.
 
 ## Look
-- Every colour, radius and size comes from `fbui/theme.js`. Node files contain no hex literals.
+- Every colour, radius and size comes from `fbui/theme.js`. `T` contains scoped CSS variables; use `BASE_T` for canvas drawing, which cannot consume CSS variables. Node files contain no hex literals.
+- Node DOM roots use `themeNodeElement(node, root)` (already done by `mountCard`) to receive the shared suite appearance. Body-level UI uses `themePackElement(root, source)` to inherit its source's pack, or its own kit's pack when opened without a node context.
 - Only `fbui/appearance.js` sets a node's colour. Individual nodes never set `color`/`bgcolor`.
 - Controls:
   - INT/FLOAT values use `scrub`, with any unit inside the box.

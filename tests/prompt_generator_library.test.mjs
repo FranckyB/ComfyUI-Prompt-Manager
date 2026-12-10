@@ -6,7 +6,7 @@ const hooks = `
 const stubs = {
   "../../scripts/app.js": 'export const app = globalThis.__pg.app;',
   "../../scripts/api.js": 'export const api = { fetchApi: (...args) => globalThis.__pg.fetch(...args) };',
-  "./fbui/card.js": 'export const mountCard = () => {};',
+  "./fbui/card.js": 'export const mountCard = (node, config) => (globalThis.__pg.cardConfig = config, { refresh() {}, setWidget() {} });',
   "./fbui/comfy.js": 'export const notifyChange = () => {}, toast = (...args) => globalThis.__pg.toasts.push(args);',
   "./fbui/controls.js": 'export const button = (...args) => globalThis.__pg.button(...args), helpBadge = () => {}, ICONS = { save:"save", close:"close", chevronLeft:"left", chevronRight:"right" };',
   "./fbui/dom.js": 'export const chainCallback = () => {}, el = (...args) => globalThis.__pg.el(...args), keepKeyInField = () => {};',
@@ -24,14 +24,14 @@ export async function resolve(specifier, context, next) {
 export async function load(url, context, next) {
   const result = await next(url, context);
   if (url.endsWith("/js/prompt_generator.js")) {
-    return { ...result, format: "module", source: result.source.toString() + "\\nexport { libraryPromptBar, libraryIsDirty, browseLibraryPrompt, clearLibraryPrompt, stepLibraryPrompt, saveLibraryPrompt, textPanel };" };
+    return { ...result, format: "module", source: result.source.toString() + "\\nexport { libraryPromptBar, libraryIsDirty, browseLibraryPrompt, clearLibraryPrompt, stepLibraryPrompt, saveLibraryPrompt, textPanel, syncImageInputs, setupNode, migrateMaxLength };" };
   }
   return result;
 }`;
 register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 
 const ui = globalThis.__pg = { app: { registerExtension() {} }, toasts: [] };
-const { libraryPromptBar, libraryIsDirty, browseLibraryPrompt, clearLibraryPrompt, stepLibraryPrompt, saveLibraryPrompt, textPanel } = await import("../js/prompt_generator.js");
+const { libraryPromptBar, libraryIsDirty, browseLibraryPrompt, clearLibraryPrompt, stepLibraryPrompt, saveLibraryPrompt, textPanel, syncImageInputs, setupNode, migrateMaxLength } = await import("../js/prompt_generator.js");
 
 function element(tag, cls, text) {
   const classes = new Set();
@@ -53,6 +53,69 @@ ui.button = (label, options = {}) => {
   return result;
 };
 globalThis.document = { getElementById: () => ({}), body: { append() {} }, activeElement: null };
+
+function imageNode(inputs) {
+  return {
+    inputs,
+    addInput(name, type) { this.inputs.push({ name, type, link: null }); },
+    removeInput(index) { this.inputs.splice(index, 1); },
+  };
+}
+
+test("image inputs grow and shrink without removing connected slots", () => {
+  const node = imageNode([{ name: "images", link: null },
+    ...Array.from({ length: 10 }, (_, i) => ({ name: `image_${i + 1}`, link: null }))]);
+  syncImageInputs(node);
+  assert.deepEqual(node.inputs.map((input) => input.name), ["image_1"]);
+  node.inputs[0].link = 10;
+  syncImageInputs(node);
+  node.inputs[1].link = 11;
+  syncImageInputs(node);
+  assert.deepEqual(node.inputs.map((input) => input.name), ["image_1", "image_2", "image_3"]);
+  node.inputs[0].link = null;
+  syncImageInputs(node);
+  assert.equal(node.inputs[1].link, 11);
+  node.inputs[1].link = null;
+  syncImageInputs(node);
+  assert.deepEqual(node.inputs.map((input) => input.name), ["image_1"]);
+});
+
+test("no additional image input appears after image_10 is connected", () => {
+  const node = imageNode(Array.from({ length: 10 }, (_, i) => ({ name: `image_${i + 1}`, link: i + 1 })));
+  syncImageInputs(node);
+  assert.equal(node.inputs.length, 10);
+  assert.equal(node.inputs.at(-1).name, "image_10");
+});
+
+test("legacy image links survive workflow configuration", () => {
+  const node = imageNode([{ name: "images", link: 7 }, { name: "options", link: 8 }]);
+  syncImageInputs(node);
+  assert.deepEqual(node.inputs.map(({ name, link }) => [name, link]), [["image_1", 7], ["image_2", null]]);
+});
+
+test("engine and sampling settings show only relevant options", () => {
+  const node = imageNode([{ name: "image_1", link: null }]);
+  node.widgets = [{ name: "system_prompt" }, { name: "text_encoder", value: "" }];
+  ui.fetch = async () => ({ ok: true, json: async () => ({}) });
+  setupNode(node);
+  const rows = ui.cardConfig.rows;
+  const row = (name) => rows.find((entry) => entry.widget === name);
+  assert.equal(row("context_size").when({ engine: "llama" }), true);
+  assert.equal(row("context_size").when({ engine: "native" }), false);
+  assert.equal(row("max_length").when({ engine: "native" }), true);
+  assert.equal(row("gpu_device").when({ engine: "native" }), false);
+  assert.equal(row("temperature").when({ use_model_default_sampling: false }), true);
+  assert.equal(row("temperature").when({ use_model_default_sampling: true }), false);
+});
+
+test("saved zero max length migrates without changing explicit lengths", () => {
+  const node = { widgets: [{ name: "max_length", value: 0 }] };
+  migrateMaxLength(node);
+  assert.equal(node.widgets[0].value, 4096);
+  node.widgets[0].value = 2048;
+  migrateMaxLength(node);
+  assert.equal(node.widgets[0].value, 2048);
+});
 
 function setup({ text = "saved", selected = true } = {}) {
   const library = { A: { One: { prompt: "saved" }, Two: { prompt: "other" } } };

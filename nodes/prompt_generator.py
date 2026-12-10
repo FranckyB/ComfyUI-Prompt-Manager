@@ -29,7 +29,7 @@ YELLOW      = "\033[33m"
 RED         = "\033[31m"
 GREEN       = "\033[32m"
 
-from ..py.model_manager import get_local_models, get_model_path, is_model_local, download_model, get_mmproj_path, has_vision_support, get_native_models, preferred_native_model, resolve_native_model
+from ..py.model_manager import get_local_models, get_model_path, is_model_local, download_model, get_mmproj_path, get_mmproj_for_model, get_huggingface_models, has_vision_support, get_native_models, preferred_native_model, resolve_native_model
 
 # ComfyUI interrupt helper
 import comfy.model_management
@@ -50,10 +50,8 @@ _current_gpu_device = None
 _job_handle = None
 _close_llama_on_exit = True
 _model_default_params = None
-# Thinking runs that outgrow Max length or Context keep the size that worked
-# until ComfyUI restarts. The node's own values are left as the user set them.
+# Llama thinking runs that outgrow Context keep the size that worked until restart.
 _session_thinking_context = None
-_session_thinking_max_length = None
 _THINKING_LIMIT = 32768
 _THINKING_BUMPS = 4
 
@@ -1387,7 +1385,7 @@ class PromptGenerator:
                     "tooltip": "Text prompt (optional when an image is connected; combined with the image when both are given)"
                 }),
                 "images": ("IMAGE", {
-                    "tooltip": "An image, or a batch of images that the model reads as separate pictures"
+                    "tooltip": "Legacy image input."
                 }),
                 "format_as_json": ("BOOLEAN", {
                     "default": False,
@@ -1405,9 +1403,6 @@ class PromptGenerator:
                     "default": True,
                     "tooltip": "Run aggressive VRAM cleanup before and after generation. Disable on high-VRAM GPUs if you want less aggressive cleanup."
                 }),
-                "options": ("OPTIONS", {
-                    "tooltip": "Optional: Connect options node to control model and parameters"
-                }),
                 "model": (cls._available_models(), {
                     "default": "(use default)",
                     "tooltip": "Model to use. Leave on '(use default)' to fall back to the preferred-model setting."
@@ -1420,6 +1415,17 @@ class PromptGenerator:
                     "default": encoder_default,
                     "tooltip": "Text encoder for the native engine. Every .safetensors in models/text_encoders is listed, by folder. (use default) uses Preferred Native Model. (select model) means none is chosen yet."
                 }),
+                "use_model_default_sampling": ("BOOLEAN", {"default": True, "tooltip": "Use the model's default sampling settings."}),
+                "temperature": ("FLOAT", {"default": 0.7, "min": 0.0, "max": 2.0, "step": 0.01}),
+                "top_k": ("INT", {"default": 20, "min": 0, "max": 100, "step": 1}),
+                "top_p": ("FLOAT", {"default": 0.9, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "min_p": ("FLOAT", {"default": 0.05, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "repeat_penalty": ("FLOAT", {"default": 1.0, "min": 1.0, "max": 2.0, "step": 0.01}),
+                "context_size": ("INT", {"default": get_default_context_size(), "min": 512, "max": 32768, "step": 512, "tooltip": "Llama context size."}),
+                "max_length": ("INT", {"default": 4096, "min": 1, "max": 32768, "step": 1, "tooltip": "Native maximum generated tokens."}),
+                "gpu_device": ("STRING", {"default": "", "tooltip": "Llama GPU index; leave empty to use the preference or system default."}),
+                "show_everything_in_console": ("BOOLEAN", {"default": False, "tooltip": "Print prompts, thinking, model response, and startup diagnostics to the console."}),
+                **{f"image_{i}": ("IMAGE", {"tooltip": "An image or a batch of images."}) for i in range(1, 11)},
             },
         }
 
@@ -1617,7 +1623,7 @@ class PromptGenerator:
                     cmd_args.extend(["--mmproj", mmproj_path])
                     cmd_args_fallback.extend(["--mmproj", mmproj_path])
                 else:
-                    error_msg = f"Error: Vision mode requires an mmproj file for '{model_name}' but none was found.\nPlease ensure an mmproj file exists, or use the Generator Options node to download a vision-capable model."
+                    error_msg = f"Error: Vision mode requires an mmproj file for '{model_name}' but none was found.\nPlease ensure an mmproj file exists or select a vision-capable model."
                     print_pg(error_msg, RED)
                     return (False, error_msg)
 
@@ -1943,15 +1949,20 @@ class PromptGenerator:
         """Aggressive pre-run VRAM cleanup before generation starts."""
         PromptGenerator.flush_vram(unload_models=True)
 
-    def convert_prompt(self, seed: int, system_prompt="Image / Enhance Prompt", prompt="", images=None, format_as_json=False, enable_thinking=True, stop_server_after=True, clear_vram_on_run=True, options=None, model="(use default)", engine="llama", text_encoder="", **kwargs) -> str:
+    def convert_prompt(self, seed: int, system_prompt="Image / Enhance Prompt", prompt="", images=None, format_as_json=False, enable_thinking=True, stop_server_after=True, clear_vram_on_run=True, model="(use default)", engine="llama", text_encoder="", **kwargs) -> str:
         """Convert prompt with a native text encoder, or a llama.cpp server."""
         global _current_model, _session_thinking_context
         native = engine == "native"
+        if any(re.fullmatch(r"image_[1-9]\d*", name) and int(name[6:]) > 10 for name in kwargs):
+            raise ValueError("Prompt Generator supports at most 10 image inputs.")
 
-        # A model selected on the base node overrides the Options node's model.
-        # "(use default)" (the default) means defer to options/settings.
+        option_names = ("use_model_default_sampling", "temperature", "top_k", "top_p",
+                        "min_p", "repeat_penalty", "context_size", "max_length",
+                        "gpu_device", "show_everything_in_console")
+        options = {name: kwargs[name] for name in option_names if name in kwargs}
+        options["gpu_device"] = str(options.get("gpu_device") or "").strip() or _preferences_cache.get("llama_gpu_device") or None
+
         if isinstance(model, str) and model.strip() and model != "(use default)":
-            options = dict(options) if isinstance(options, dict) else {}
             options["model"] = model
 
         # Legacy widgets (mode / override_system_prompt) from old workflows are
@@ -1965,19 +1976,23 @@ class PromptGenerator:
                 # ComfyUI's model management makes room for its own text encoder.
                 print_pg("VRAM          :", "VRAM flush Skipped for native text encoder generation.")
 
-        # Extract console option from connected options node
         show_everything_in_console = bool(options and options.get("show_everything_in_console", False))
-        use_model_default_sampling = True   # Default to using model defaults
+        use_model_default_sampling = options.get("use_model_default_sampling", True)
 
         # Resolve the selected system prompt and derive behavior from its category.
         selected = self.get_system_prompt_entry(system_prompt)
         prompt_category = selected["category"]
         prompt_label = f"{selected['category']} / {selected['name']}"
-        # A workflow saved before the rename still sends "image".
+        # Accept both legacy names as well as the numbered inputs.
         if images is None:
             images = kwargs.get("image")
-        # A batch is read as that many separate pictures.
-        pictures = [_fit_picture(images[i:i + 1]) for i in range(images.shape[0])] if images is not None else []
+        batches = [images] if images is not None else []
+        batches.extend(kwargs[name] for name in sorted(
+            (name for name in kwargs if re.fullmatch(r"image_[1-9]\d*", name) and kwargs[name] is not None),
+            key=lambda name: int(name[6:]),
+        ))
+        # Each batch item is read as a separate picture, in input order.
+        pictures = [_fit_picture(batch[i:i + 1]) for batch in batches for i in range(batch.shape[0])]
         has_image = bool(pictures)
         has_prompt = bool(str(prompt or "").strip())
         use_vision_model = has_image
@@ -1990,26 +2005,7 @@ class PromptGenerator:
 
         print_pg("System prompt :", prompt_label)
 
-        # Prepare the system prompt from the selected entry.
-        base_system_prompt = selected["prompt"]
-
-        # Backward compatibility: allow old Options-node override payloads to continue working.
-        override_prompt = ""
-        if options:
-            override_prompt = str(options.get("override_system_prompt_text", "") or "").strip()
-
-        if override_prompt:
-            base_system_prompt = override_prompt
-
-        if options and "system_prompt" in options:
-            custom_sp = options["system_prompt"]
-            sp_mode = options.get("system_prompt_mode", "replace")
-            if sp_mode == "append":
-                system_prompt = base_system_prompt + "\n\n" + custom_sp
-            else:
-                system_prompt = custom_sp
-        else:
-            system_prompt = base_system_prompt
+        system_prompt = selected["prompt"]
 
         # Add JSON formatting instructions only when `format_as_json` is True.
         # The instruction file is chosen from the selected prompt's category.
@@ -2040,8 +2036,13 @@ class PromptGenerator:
 
         # Always determine a valid model filename before running server
         model_to_use = None
+        if model in get_huggingface_models() and (
+            not is_model_local(model) or (use_vision_model and get_mmproj_for_model(model) and not get_mmproj_path(model))
+        ):
+            if not download_model(model):
+                raise RuntimeError(f"Failed to download the selected model or its vision projector: {model}")
 
-        # ── Preferred model from ComfyUI settings (fallback when Options node model is not set) ──
+        # Preferred model from ComfyUI settings.
         _preferred = _preferences_cache.get("preferred_model", "").strip()
 
         # ── llama.cpp model selection ──
@@ -2052,16 +2053,16 @@ class PromptGenerator:
             print_pg("Warning       :", f"Selected model '{options['model']}' was not found locally; falling back to the default model selection.")
 
         if use_vision_model:
-            # Priority: Options node > preferences > auto-discover
+            # Priority: selected model > preferences > auto-discover
             if options and "model" in options and has_vision_support(options["model"]) and is_model_local(options["model"]):
                 model_to_use = options["model"]
-                print_pg(f"Using vision model from options node: {model_to_use}")
+                print_pg(f"Using selected vision model: {model_to_use}")
             elif options and "model" in options and is_model_local(options["model"]):
                 # Selected model doesn't support vision
                 print_pg(f"Warning: Model '{options['model']}' has no mmproj (no vision support) but an image is connected for '{prompt_label}'.\nIgnoring model selection and searching for a vision-capable model.")
                 model_to_use = self.find_vision_model(available_models)
                 if model_to_use is None:
-                    error_msg = f"Error: '{prompt_label}' uses an image and requires a vision model (one with an mmproj file). Please download a vision-capable model via the Options node."
+                    error_msg = f"Error: '{prompt_label}' uses an image and requires a vision model (one with an mmproj file). Please select a vision-capable model."
                     print_pg(error_msg, RED)
                     raise RuntimeError(error_msg)
             elif preferred_local_model and is_model_local(preferred_local_model):
@@ -2072,31 +2073,31 @@ class PromptGenerator:
                     print_pg(f"Warning: Preferred model '{preferred_local_model}' has no mmproj (no vision support) but an image is connected for '{prompt_label}'.\nSearching for a vision-capable model.")
                     model_to_use = self.find_vision_model(available_models)
                     if model_to_use is None:
-                        error_msg = f"Error: '{prompt_label}' uses an image and requires a vision model (one with an mmproj file). Please download a vision-capable model via the Options node."
+                        error_msg = f"Error: '{prompt_label}' uses an image and requires a vision model (one with an mmproj file). Please select a vision-capable model."
                         print_pg(error_msg, RED)
                         raise RuntimeError(error_msg)
             else:
                 # Try to find a vision model automatically
                 model_to_use = self.find_vision_model(available_models)
                 if model_to_use is None:
-                    error_msg = f"Error: '{prompt_label}' uses an image and requires a vision model (one with an mmproj file). Please download a vision-capable model via the Options node."
+                    error_msg = f"Error: '{prompt_label}' uses an image and requires a vision model (one with an mmproj file). Please select a vision-capable model."
                     print_pg(error_msg, RED)
                     raise RuntimeError(error_msg)
         else:
             # Enhance Prompt mode - any model works, prefer text-only for efficiency
-            # Priority: Options node > preferences > auto-select
+            # Priority: selected model > preferences > auto-select
             if options and "model" in options and is_model_local(options["model"]):
                 model_to_use = options["model"]
             elif preferred_local_model and is_model_local(preferred_local_model):
                 model_to_use = preferred_local_model
             else:
                 if not available_models:
-                    error_msg = "Error: No models found in models/ folder. Please add a .gguf model or use Generator Options node to download one."
+                    error_msg = "Error: No models found in models/ folder. Please add a .gguf model or select a downloadable model."
                     print_pg(error_msg, RED)
                     raise RuntimeError(error_msg)
                 model_to_use = self.find_text_model(available_models)
                 if not model_to_use:
-                    error_msg = "Error: No suitable model found. Please add a .gguf model or use the Generator Options node to download one."
+                    error_msg = "Error: No suitable model found. Please add a .gguf model or select a downloadable model."
                     print_pg(error_msg, RED)
                     raise RuntimeError(error_msg)
 
@@ -2111,14 +2112,7 @@ class PromptGenerator:
         # Prepare images for vision modes (needed for cache key)
         images = None
         if use_vision_model:
-            # Gather all images: the input's pictures plus up to 4 extra from options
             images = list(pictures)
-            # Check for extra images in options (image2-5)
-            if options:
-                for key in ["image2", "image3", "image4", "image5"]:
-                    img = options.get(key, None)
-                    if img is not None:
-                        images.extend(_fit_picture(img[i:i + 1]) for i in range(img.shape[0]))
 
             if not images:
                 error_msg = "Error: An image-dependent prompt was selected but no image is connected. Please connect an image or pick a text-only system prompt."
@@ -2357,7 +2351,7 @@ class PromptGenerator:
                             pass
                         if grow_thinking_context("Thinking filled the context"):
                             continue
-                        err_msg = f"Error: Thinking ran out of context ({context_size}). Shorten the prompt or raise Context on Generator Options."
+                        err_msg = f"Error: Thinking ran out of context ({context_size}). Shorten the prompt or raise Context in Generator options."
                         print_pg(err_msg, RED)
                         return (err_msg,)
 
@@ -2402,8 +2396,8 @@ class PromptGenerator:
             error_msg = f"Error: {e}"
             print_pg(error_msg, RED)
             if response.status_code == 400:
-                print_pg("Perhaps your query requires a larger context size.\nConsider increasing it using the Generator Options node.", RED)
-                error_msg += "\nConsider increasing context size using Generator Options node."
+                print_pg("Perhaps your query requires a larger context size.\nConsider increasing it in Generator options.", RED)
+                error_msg += "\nConsider increasing context size in Generator options."
             raise RuntimeError(error_msg)
         finally:
             # Aggressive post-run cleanup to release VRAM pressure for Comfy pipelines.
@@ -2508,17 +2502,12 @@ class PromptGenerator:
 
     def _generate_via_clip(self, clip, system_prompt, user_content, images, seed, enable_thinking, options, show_everything_in_console, clear_vram_on_run, prompt):
         """Generate text directly through a connected CLIP/text encoder model."""
-        global _session_thinking_max_length
         print_pg("Backend       :", "CLIP/text encoder")
         print_pg("Thinking mode :", f"{'ON' if enable_thinking else 'OFF'}")
 
-        # 3072 is enough for a thinking reply when Generator Options is not connected.
-        max_length = 3072 if enable_thinking else 1024
+        max_length = 4096
         if options and options.get("max_length") is not None:
             max_length = int(options["max_length"])
-        if enable_thinking and _session_thinking_max_length and int(_session_thinking_max_length) > max_length:
-            max_length = int(_session_thinking_max_length)
-            print_pg("Max length:", f"Thinking keeps {max_length} from earlier in this session.")
 
         # Sampling parameters
         use_model_default_sampling = True
@@ -2562,58 +2551,28 @@ class PromptGenerator:
             print_pg("\nUSER PROMPT:\n", f"{user_content}")
 
         tokenize_kwargs = {"min_length": 1, "thinking": enable_thinking, "images": images}
-        length_bumps = 0
-        generated_text = ""
-        while True:
-            try:
-                # Tokenize with the pictures, one image each, as core's Generate Text does.
-                tokens = clip.tokenize(full_prompt, skip_template=False, **tokenize_kwargs)
-                generated_ids = clip.generate(
-                    tokens,
-                    do_sample=do_sample,
-                    max_length=max_length,
-                    temperature=temperature,
-                    top_k=top_k,
-                    top_p=top_p,
-                    min_p=min_p,
-                    repetition_penalty=repetition_penalty,
-                    presence_penalty=presence_penalty,
-                    seed=seed
-                )
-                generated_text = clip.decode(generated_ids)
-            except Exception as e:
-                message = str(e).lower()
-                context_error = enable_thinking and any(word in message for word in ("context", "max_length", "maximum sequence"))
-                if context_error and "out of memory" not in message:
-                    nxt = _next_thinking_limit(max_length)
-                    if nxt > max_length and length_bumps < _THINKING_BUMPS:
-                        length_bumps += 1
-                        print_pg("Max length:", f"Thinking ran out of room ({max_length}). Retrying at {nxt}.", YELLOW)
-                        max_length = nxt
-                        _session_thinking_max_length = nxt
-                        continue
-                print_pg("Error:", f"Error generating with CLIP/text encoder: {e}", RED)
-                raise RuntimeError(f"CLIP/text encoder generation failed: {e}")
+        try:
+            # Tokenize with the pictures, one image each, as core's Generate Text does.
+            tokens = clip.tokenize(full_prompt, skip_template=False, **tokenize_kwargs)
+            generated_ids = clip.generate(
+                tokens,
+                do_sample=do_sample,
+                max_length=max_length,
+                temperature=temperature,
+                top_k=top_k,
+                top_p=top_p,
+                min_p=min_p,
+                repetition_penalty=repetition_penalty,
+                presence_penalty=presence_penalty,
+                seed=seed
+            )
+            generated_text = clip.decode(generated_ids)
+        except Exception as e:
+            print_pg("Error:", f"Error generating with CLIP/text encoder: {e}", RED)
+            raise RuntimeError(f"CLIP/text encoder generation failed: {e}") from e
 
-            # Thinking opens a block the model must close. No </think> means
-            # max_length cut the reply off inside that block.
-            if enable_thinking and "</think>" not in (generated_text or ""):
-                nxt = _next_thinking_limit(max_length)
-                if nxt > max_length and length_bumps < _THINKING_BUMPS:
-                    length_bumps += 1
-                    print_pg("Max length:", f"Thinking was cut off ({max_length}). Retrying at {nxt}.", YELLOW)
-                    max_length = nxt
-                    _session_thinking_max_length = nxt
-                    continue
-                answer = f"Thinking was cut off before the answer. Max length is {max_length}, the session limit."
-                print_pg("Warning:", answer, RED)
-                return (answer, "")
-            break
-
-        if enable_thinking:
-            _session_thinking_max_length = max_length
-            if length_bumps:
-                print_pg("Max length:", f"Using {max_length} for the rest of this session.")
+        if enable_thinking and "</think>" not in (generated_text or ""):
+            raise RuntimeError(f"Thinking was cut off before the answer. Increase Max length above {max_length} and try again.")
 
         # Same split as Comfy's Generate Text: a finished <think> block is the
         # thoughts output, and the answer after </think> is the prompt.

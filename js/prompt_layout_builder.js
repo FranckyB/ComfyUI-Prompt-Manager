@@ -20,7 +20,7 @@ import { notifyChange } from "./fbui/comfy.js";
 import { button, helpBadge, segmented, ICONS } from "./fbui/controls.js";
 import { chainCallback, el, keepKeyInField } from "./fbui/dom.js";
 import { confirm, openModal } from "./fbui/modal.js";
-import { CAPTION_HEIGHT, FONT, RADIUS, RADIUS_CARD, RADIUS_XS, ROW_HEIGHT, T, Z_MENU } from "./fbui/theme.js";
+import { BASE_T, CAPTION_HEIGHT, FONT, RADIUS, RADIUS_CARD, RADIUS_XS, ROW_HEIGHT, T, themePackElement, Z_MENU } from "./fbui/theme.js";
 import { makeScrub } from "./fbui/scrub.js";
 import { findWidget, hideInputsInDef, hideWidget, suppressCorePreview, widgetLinked } from "./fbui/widgets.js";
 import { DEFAULT_THUMBNAIL } from "./prompt_manager_advanced.js";
@@ -505,6 +505,7 @@ function openColorPicker(anchor, color, { onInput, onRemove, onClose }) {
     closeColorPicker();
     let [hue, saturation, value] = hexToHsv(color);
     const picker = el("div", "pm-layout-picker");
+    themePackElement(picker, anchor);
     document.body.append(picker);
     const area = el("div", "pm-layout-picker-area");
     const areaThumb = el("div", "pm-layout-picker-thumb", area);
@@ -1073,7 +1074,7 @@ function drawBox(node, ctx, box, index, active, textSize) {
     const tagWidth = ctx.measureText(tag).width + 8;
     ctx.fillStyle = rgba(rgb);
     ctx.fillRect(r.x, r.y, tagWidth, 15);
-    ctx.fillStyle = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2] > 140 ? T.card : T.ink;
+    ctx.fillStyle = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2] > 140 ? BASE_T.card : BASE_T.ink;
     ctx.fillText(tag, r.x + 4, r.y + 11);
     (box.palette || []).slice(0, BOX_PALETTE_MAX).forEach((color, i) => {
         ctx.fillStyle = color;
@@ -1083,24 +1084,24 @@ function drawBox(node, ctx, box, index, active, textSize) {
         const maxY = r.y + r.h - 4;
         let y = r.y + 19 + textSize;
         // Shadow sizes ignore the canvas transform, so scale them to the backing resolution.
-        ctx.shadowColor = T.overlay;
+        ctx.shadowColor = BASE_T.overlay;
         ctx.shadowBlur = Math.max(3, textSize / 3) * state.paintResolution;
         ctx.shadowOffsetY = state.paintResolution;
         if (box.type === "text" && box.text) {
             ctx.font = `bold ${textSize + 3}px ${DISPLAY_FONT}`;
-            ctx.fillStyle = T.ink;
+            ctx.fillStyle = BASE_T.ink;
             y = drawWrapped(ctx, `"${box.text}"`, r.x + 4, y + 2, r.w - 8, maxY, textSize + 6) + 3;
         }
         if (box.desc) {
             ctx.font = `500 ${textSize}px ${BODY_FONT}`;
-            ctx.fillStyle = T.inkSoft;
+            ctx.fillStyle = BASE_T.inkSoft;
             drawWrapped(ctx, String(box.desc), r.x + 4, y, r.w - 8, maxY, Math.round(textSize * 1.3));
         }
     }
     ctx.restore();
 
     if (active && !isLocked(node)) {
-        ctx.fillStyle = T.ink;
+        ctx.fillStyle = BASE_T.ink;
         ctx.strokeStyle = rgba(rgb.map((c) => Math.round(c * 0.6)));
         ctx.lineWidth = 1;
         for (const handle of handlesOf(r)) {
@@ -1133,7 +1134,7 @@ function paint(node) {
     const [W, H] = canvasSize(node);
     const scale = Math.min((width - 16) / W, (height - 16) / H);
     const view = state.view = { x: (width - W * scale) / 2, y: (height - H * scale) / 2, w: W * scale, h: H * scale };
-    ctx.fillStyle = T.card;
+    ctx.fillStyle = BASE_T.card;
     ctx.fillRect(view.x, view.y, view.w, view.h);
     if (state.backgroundReady) {
         // Center-crop like the backend resize, in case the ratio changed since the last run.
@@ -1145,7 +1146,7 @@ function paint(node) {
     ctx.lineWidth = 1;
     if (state.grid) {
         ctx.setLineDash([2, 4]);
-        ctx.strokeStyle = T.ink;
+        ctx.strokeStyle = BASE_T.ink;
         for (let i = 1; i < 10; i++) {
             ctx.globalAlpha = i === 5 ? 0.28 : 0.12;
             ctx.beginPath();
@@ -1158,7 +1159,7 @@ function paint(node) {
         ctx.setLineDash([]);
     }
     ctx.globalAlpha = 0.5;
-    ctx.strokeStyle = T.ink;
+    ctx.strokeStyle = BASE_T.ink;
     ctx.strokeRect(view.x + 0.5, view.y + 0.5, view.w - 1, view.h - 1);
     ctx.globalAlpha = 1;
 
@@ -1175,7 +1176,7 @@ function paint(node) {
             h: Math.abs(state.drag.current.y - state.drag.start.y),
         });
         ctx.setLineDash([5, 4]);
-        ctx.strokeStyle = T.brand;
+        ctx.strokeStyle = BASE_T.brand;
         ctx.lineWidth = 1.5;
         ctx.strokeRect(drawn.x, drawn.y, drawn.w, drawn.h);
         ctx.setLineDash([]);

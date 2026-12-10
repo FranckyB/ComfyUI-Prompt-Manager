@@ -1,7 +1,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { button, segmented } from "./fbui/controls.js";
-import { ensureKitCss, RADIUS_CARD, ROW_HEIGHT, T } from "./fbui/theme.js";
+import { ensureKitCss, RADIUS_CARD, ROW_HEIGHT, T, themeNodeElement } from "./fbui/theme.js";
 import { PM_UI_PALETTE as UI } from "./ui_palette.js";
 import { DEFAULT_THUMBNAIL, showInfo, showConfirm } from "./prompt_manager_advanced.js";
 import { showThumbnailBrowser } from "./prompt_browser.js";
@@ -1506,6 +1506,7 @@ function ensureComposerUi(node) {
     // The kit's card ground: every FB node's face sits on this panel, so the
     // inputs, the modes, the canvas and the JSON bar are read as one surface.
     root.className = "fbui-body";
+    themeNodeElement(node, root);
     root.style.cssText = `
         display: flex;
         flex-direction: column;

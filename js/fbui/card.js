@@ -30,7 +30,7 @@ import { button as makeButton, info as infoIcon, segmented, toggleSwitch } from 
 import { cardHeight, choiceLabel, isGroupHeader, rowHeight, rowKind, rowTops, socketWidgetY, visibleRows } from "./card_math.js";
 import { ensureNodeMinHeight, fillNodeHeight, pinHeight, WIDGET_FRAME } from "./layout.js";
 import { makeScrub, scrubSteps } from "./scrub.js";
-import { ensureKitCss, FONT, GROUP_HEIGHT, ROW_HEIGHT, UNIT_SLOT_WIDTH } from "./theme.js";
+import { ensureKitCss, FONT, GROUP_HEIGHT, ROW_HEIGHT, themeNodeElement, UNIT_SLOT_WIDTH } from "./theme.js";
 import { comboValues, commitWidgetValue, findWidget, hideWidgetFace, isWidgetHidden, watchPromotedWidgets, widgetLinked, widgetSlot, widgetTooltip } from "./widgets.js";
 
 export const CARD_WIDGET = "fbui_card";
@@ -56,6 +56,7 @@ function isFloatWidget(widget) {
 export function mountCard(node, { rows, minWidth = 280, first = false } = {}) {
   ensureKitCss();
   const root = el("div", "fbui-card");
+  themeNodeElement(node, root);
   const card = { node, root, entries: [], height: 0, widget: null, rowTop: new Map(), rowSpan: new Map(), disposed: false };
   const managed = new Set();
 

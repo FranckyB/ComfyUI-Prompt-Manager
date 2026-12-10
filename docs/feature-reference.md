@@ -77,7 +77,7 @@ Allows downloading of 3 different sizes of Unsloth's Qwen 3.5, but users are fre
   - Clears Vram again once the prompt is generated.
   - It is recommended to leave on, unless you are using small models
 - On the Native engine, Clear VRAM is skipped and ComfyUI makes room for the text encoder itself. Unload after still drops that encoder when the run ends.
-- Expected llama.cpp startup failures log one actionable summary without a console traceback. Enable **Show everything in Console** in Prompt Generator Options and retry to see the traceback, full launch command, and server stderr. The workflow still fails normally, and unexpected errors retain their tracebacks.
+- Expected llama.cpp startup failures log one actionable summary without a console traceback. Enable **Show console** under Options and retry to see the traceback, full launch command, and server stderr. The workflow still fails normally, and unexpected errors retain their tracebacks.
 - Lastly, the **Model Selection**:
   - Llama, (use default): uses the preferred Llama model, or the first one found when that preference is left on auto-select.
   - Native: (use default) only when Preferred Native Model is set. Otherwise the first choice is (select model). A run with nothing selected warns you to pick an encoder or set one in settings. It does not take the first file in the folder.
@@ -85,15 +85,10 @@ Allows downloading of 3 different sizes of Unsloth's Qwen 3.5, but users are fre
   - 3 Different Quant size of Qwen 3.5 can be automatically downloaded.
   - Any models you add in models/gguf, or any custom folder if set in preferences.
   - If you no longer want to see the built-in download entries, enable the `Hide downloadable built-in models` preference under Prompt Manager settings.
-- For Multi-image support, connect the Generator Option node.
-- Use the Prompt Generator Options node for controlling model parameters.
+- Connect an image to `image_1` to reveal `image_2`, and so on, up to 10 inputs. Each input also accepts an image batch. Images are sent in input order.
+- Expand **Options** to set sampling parameters, Llama context and GPU, Native maximum length, and console logging. Native max length defaults to 4096 for both modes; increase it manually if thinking is cut off. Context and Max length appear for their respective engines.
 
-### Prompt Generator Options
-This node provides extra control to **Prompt Generator** and is NOT mandatory.  
-- Modify the selected system prompt, by either appending extra instructions or replacing it entirely.
-- Provides extra images input for a Total of 5.
-- Change the System settings for the model
-- Change the GPU used by the LLM
+The **Prompt Generator Options** node has been removed. Older workflows that used it must be updated to use the integrated settings and image inputs. Create or edit system prompts in the Prompt Library Hub instead of using instruction overrides.
 
 ### Prompt Library Hub
 The **Prompts** button in ComfyUI's left sidebar opens the Prompt Library Hub (hide it with Settings > Prompt Manager > 4. Advanced Preferences > Show Prompts Sidebar Button): one place to browse, edit, import and export every Prompt Manager library. It has three sections:

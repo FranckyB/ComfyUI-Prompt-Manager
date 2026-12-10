@@ -8,9 +8,9 @@
 // Bump once per release that changes the CSS below (against the last pushed
 // value, not per local edit). Two packs shipping the same version inject one
 // stylesheet; different versions both inject and the later wins.
-export const KIT_VERSION = 21;
+export const KIT_VERSION = 22;
 
-export const T = Object.freeze({
+export const BASE_T = Object.freeze({
   brand: "#4299e1",          // the one accent: picked segment, switch on, focus ring
   onBrand: "#08182a",        // text on a brand fill
   brandSoft: "rgba(66,153,225,.16)",
@@ -49,6 +49,29 @@ export const T = Object.freeze({
   actionEdge: "#444444",      // … and its trim
 });
 
+// CSS variables allow each pack's node widgets to follow its own appearance
+// setting. Canvas drawing and ComfyUI palettes need the literal BASE_T values.
+export const T = Object.freeze(Object.fromEntries(
+  Object.entries(BASE_T).map(([name, value]) => [name, `var(--fbui-${name}, ${value})`])
+));
+
+export function packFromUrl(url) {
+  const folder = new URL(url).pathname.split("/extensions/")[1]?.split("/")[0];
+  return folder ? encodeURIComponent(decodeURIComponent(folder)) : "";
+}
+
+export function themePackElement(element, source = null) {
+  const pack = source?.closest?.("[data-fbui-pack]")?.dataset.fbuiPack ?? source?.dataset?.fbuiPack ?? packFromUrl(import.meta.url);
+  if (pack && element?.dataset) element.dataset.fbuiPack = pack;
+}
+
+export function themeNodeElement(node, element) {
+  const module = node?.constructor?.nodeData?.python_module;
+  if (typeof module === "string" && module.startsWith("custom_nodes.") && element?.dataset) {
+    element.dataset.fbuiPack = encodeURIComponent(module.slice("custom_nodes.".length));
+  }
+}
+
 export const FONT = `system-ui,-apple-system,"Segoe UI",Roboto,sans-serif`;
 export const MONO = `ui-monospace,"Cascadia Mono",Menlo,Consolas,monospace`;
 
@@ -68,7 +91,7 @@ export const RADIUS_CARD = 10;
 export const Z_MODAL = 10000;
 export const Z_MENU = 10010;
 
-const CHEVRON = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23b2b9c0' stroke-width='1.5'/%3E%3C/svg%3E")`;
+const CHEVRON = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%237c8b99' stroke-width='1.5'/%3E%3C/svg%3E")`;
 
 export function kitCss() {
   return `
@@ -192,11 +215,11 @@ textarea.fbui-text{background:${T.card};border-color:${T.plateEdge};font-size:13
 .fbui-stage>img,.fbui-stage>video,.fbui-stage>canvas.fbui-fit{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
 .fbui-stage-empty{position:absolute;inset:0;display:grid;place-items:center;padding:12px;color:${T.faint};font:11px ${FONT};text-align:center;pointer-events:none}
 .fbui-stage-tools{position:absolute;top:6px;right:6px;display:flex;gap:4px;z-index:2}
-.fbui-stage-tools .fbui-btn{height:20px;padding:0 7px;font-size:10px;letter-spacing:.04em;background:rgba(16,19,23,.82)}
+.fbui-stage-tools .fbui-btn{height:20px;padding:0 7px;font-size:10px;letter-spacing:.04em;background:rgba(16,19,23,.82);color:#f5f7f9}
 .fbui-stage-tools .fbui-btn.open-preview{width:40px;height:40px;opacity:.28}
 .fbui-stage-tools .fbui-btn.open-preview svg{width:26px;height:26px}
 .fbui-stage-tools .fbui-btn.open-preview:hover{opacity:1}
-.fbui-stage-tools .fbui-btn:hover{background:${T.fillHover}}
+.fbui-stage-tools .fbui-btn:hover{background:${T.fillHover};color:${T.inkHover}}
 .fbui-stage-tools .fbui-btn.on{background:${T.lit};box-shadow:inset 0 0 0 1px ${T.brand};color:${T.litInk}}
 .fbui-caption{box-sizing:border-box;width:100%;height:${CAPTION_HEIGHT}px;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 10px;border:1px solid ${T.plateEdge};border-radius:${RADIUS + 2}px;background:${T.plate};color:${T.label};font:600 11px ${FONT};font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:auto}
 .fbui-overlay{position:fixed;inset:0;z-index:${Z_MODAL};display:flex;align-items:center;justify-content:center;background:${T.overlay};font:12px/1.4 ${FONT};color:${T.inkSoft}}
@@ -211,7 +234,7 @@ textarea.fbui-text{background:${T.card};border-color:${T.plateEdge};font-size:13
 .fbui-viewer .name{position:absolute;left:20px;top:14px;max-width:60vw;padding:4px 10px;border-radius:999px;background:${T.panel};color:${T.ink};font:600 12px ${FONT};white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fbui-viewer .where{position:absolute;left:50%;top:14px;transform:translateX(-50%);padding:4px 10px;border-radius:999px;background:${T.panel};color:${T.label};font:600 12px ${FONT};font-variant-numeric:tabular-nums}
 .fbui-viewer .shut{position:absolute;right:16px;top:10px}
-.fbui-viewer .nav{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:44px;border-radius:50%;background:rgba(16,19,23,.8)}
+.fbui-viewer .nav{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:44px;border-radius:50%;background:rgba(16,19,23,.8);color:#f5f7f9}
 .fbui-viewer .nav svg{width:20px;height:20px}
 .fbui-viewer .nav.prev{left:12px}
 .fbui-viewer .nav.next{right:12px}

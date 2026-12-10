@@ -1,6 +1,7 @@
 // Stand-alone controls for panels that are not card rows (a toolbar over a
 // preview, a modal footer). Card rows build on the same classes.
 import { chainCallback, chainHandler, el } from "./dom.js";
+import { themePackElement } from "./theme.js";
 
 // button("Browse", { icon, title, primary, soft, danger, small, grow, onClick })
 // soft: an action on a button bar (Save, New, Import): grey plate, its trim.
@@ -28,6 +29,7 @@ export function button(label, { icon = "", title = "", primary = false, soft = f
 // (tokens and what they do). Returns close().
 export function openHelp(lines, anchor, { keep = null, onClose = null } = {}) {
   const pop = el("div", "fbui-pop");
+  themePackElement(pop, keep);
   pop.tabIndex = -1;
   for (const line of lines) {
     if (Array.isArray(line)) {

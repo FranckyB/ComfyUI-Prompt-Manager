@@ -13,6 +13,8 @@ ComfyUI Prompt Manager is a prompt toolkit for ComfyUI. It helps you manage, sav
 
 **UI update (3.1.0).** Prompt Manager now shares its look with [FBnodes](https://github.com/FranckyB/ComfyUI-FBnodes) and H3 RefMod Picker. One design across the three add-ons, on the classic canvas and in Nodes 2.0. There is a new **Prompt Manager**. The previous one and Prompt Manager (Basic) are still in the menu, marked legacy, and your saved workflows still open. If something in the new layout feels wrong, it will get fixed.
 
+In settings, **FBnodes > Appearance > Node appearance** offers Midnight Harbor (the original blue), Porcelain, Quiet Graphite, Ember Workshop, Twilight Garden, and ComfyUI's theme colors. The choice is shared with FBnodes and RefMod Picker. Manually colored node outlines are preserved.
+
 ## What This Provides
 
 - **Prompt Manager**:

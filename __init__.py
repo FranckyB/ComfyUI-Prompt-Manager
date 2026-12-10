@@ -21,7 +21,6 @@ from .nodes import prompt_library_routes  # the routes on the shared prompt libr
 from .nodes.prompt_composer import PromptComposer
 from .nodes.library_manager import LibraryManager
 from .nodes.prompt_generator import PromptGenerator, PromptGeneratorDataStore
-from .nodes.prompt_generator_options import PromptGenOptions
 from .nodes.prompt_generator_kill_switch import PromptGeneratorKillSwitch
 from .nodes.prompt_extractor import PromptExtractor
 from .nodes.simple_prompt_extractor import SimplePromptExtractor
@@ -42,7 +41,6 @@ NODE_CLASS_MAPPINGS = {
     "PromptComposer":            PromptComposer,
     "LibraryManager":            LibraryManager,
     "PromptGenerator":           PromptGenerator,
-    "PromptGenOptions":          PromptGenOptions,
     "PromptGeneratorKillSwitch": PromptGeneratorKillSwitch,
     "PromptExtractor":           PromptExtractor,
     "SimplePromptExtractor":     SimplePromptExtractor,
@@ -68,7 +66,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "PromptComposer":             "Prompt Composer",
     "LibraryManager":             "Library Manager",
     "PromptGenerator":            "Prompt Generator",
-    "PromptGenOptions":           "Prompt Generator Options",
     "PromptGeneratorKillSwitch":  "Prompt Generator Kill Switch",
     "PromptExtractor":            "Prompt Extractor",
     "SimplePromptExtractor":      "Simple Prompt Extractor",

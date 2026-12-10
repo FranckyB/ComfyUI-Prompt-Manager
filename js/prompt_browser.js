@@ -5,7 +5,7 @@ import { api } from "../../scripts/api.js";
 import { button, ICONS } from "./fbui/controls.js";
 import { el } from "./fbui/dom.js";
 import { confirm, openMenu, openModal, prompt } from "./fbui/modal.js";
-import { ensureKitCss, FONT, RADIUS, RADIUS_CARD, ROW_HEIGHT, T, Z_MENU, Z_MODAL } from "./fbui/theme.js";
+import { ensureKitCss, FONT, RADIUS, RADIUS_CARD, ROW_HEIGHT, T, themePackElement, Z_MENU, Z_MODAL } from "./fbui/theme.js";
 import { readClipboardImageFile, resizeImageToThumbnail } from "./prompt_thumbnail_clipboard.js";
 import {
     buildSavePromptRequestBodyForEndpoint,
@@ -365,6 +365,7 @@ function _ensureThumbQueueProgress() {
     _thumbQueueCancelled = false;
     ensurePromptBrowserCss();
     const progress = el("div", "pm-progress");
+    themePackElement(progress);
     const spinner = el("span", "pm-spin");
     const text = el("span", "text");
     const cancelBtn = button("", { icon: ICONS.close, small: true, title: "Cancel the remaining thumbnails", onClick: () => {
@@ -2260,6 +2261,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
         const ensureTypeRailTooltip = () => {
             if (typeRailTooltip) return typeRailTooltip;
             typeRailTooltip = document.createElement("div");
+            themePackElement(typeRailTooltip);
             typeRailTooltip.style.cssText = `
                 position: fixed;
                 display: none;
@@ -4451,6 +4453,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
         const ensurePromptTextTooltip = () => {
             if (promptTextTooltip) return promptTextTooltip;
             promptTextTooltip = document.createElement("div");
+            themePackElement(promptTextTooltip);
             promptTextTooltip.setAttribute("data-pm-prompt-text-tooltip", "true");
             promptTextTooltip.style.cssText = `
                 position: fixed;
@@ -4507,6 +4510,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
         const createHoverPreview = () => {
             if (!hoverPreview) {
                 hoverPreview = document.createElement("div");
+                themePackElement(hoverPreview);
                 hoverPreview.setAttribute('data-pm-thumbnail-preview', 'true');
                 hoverPreview.style.cssText = `
                     position: fixed;
@@ -5056,6 +5060,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
         window.addEventListener("resize", handleWindowResize);
 
         document.body.appendChild(overlay);
+        themePackElement(dialog);
         document.body.appendChild(dialog);
         updateEditModeLayout();
         if (saveUsesEditPanel && editPanel?.loadDraft) {

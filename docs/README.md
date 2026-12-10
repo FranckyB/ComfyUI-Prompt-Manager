@@ -20,7 +20,7 @@ Workflows you already saved still find them. For a new workflow, use Prompt Mana
 ## The browser and the other nodes
 
 - The **Prompt Browser** (the **Prompts** button in the sidebar, and the browser a node opens) has the new look: categories, the grid and the list, the edit panel, and the dialogs
-- **Prompt Generator**, **Prompt Generator Options**, **Prompt Extractor**, and **Prompt Layout Builder** do too
+- **Prompt Generator**, **Prompt Extractor**, and **Prompt Layout Builder** do too
 - **Prompt Composer** keeps its own grid of fragments. Its buttons and colours match the rest
 - **Recipe Model Picker**, **Bbox Converter**, **Recipe Relay**, and **Recipe Renderer** match as well
 
