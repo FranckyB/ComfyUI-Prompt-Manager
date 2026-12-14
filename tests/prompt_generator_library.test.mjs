@@ -9,7 +9,7 @@ const stubs = {
   "./fbui/card.js": 'export const mountCard = (node, config) => (globalThis.__pg.cardConfig = config, { refresh() {}, setWidget() {} });',
   "./fbui/comfy.js": 'export const notifyChange = () => {}, toast = (...args) => globalThis.__pg.toasts.push(args);',
   "./fbui/controls.js": 'export const button = (...args) => globalThis.__pg.button(...args), helpBadge = () => {}, ICONS = { save:"save", close:"close", chevronLeft:"left", chevronRight:"right" };',
-  "./fbui/dom.js": 'export const chainCallback = () => {}, el = (...args) => globalThis.__pg.el(...args), keepKeyInField = () => {};',
+  "./fbui/dom.js": 'export const chainCallback = (obj, name, fn) => { const prior = obj[name]; obj[name] = function (...args) { const result = prior?.apply(this, args); fn.apply(this, args); return result; }; }, el = (...args) => globalThis.__pg.el(...args), keepKeyInField = () => {};',
   "./fbui/theme.js": 'export const FONT = "", ROW_HEIGHT = 24, T = {brand:"#4299e1"};',
   "./fbui/widgets.js": 'export const findWidget = (node, name) => node.widgets.find(w => w.name === name), hideInputsInDef = () => {}, hideWidget = () => {};',
   "./prompt_browser.js": 'export const getHideNSFW = () => globalThis.__pg.hideNSFW === true, openPromptBrowserForSave = (...args) => globalThis.__pg.save(...args), setHideNSFW = () => {}, showThumbnailBrowser = (...args) => globalThis.__pg.browse(...args);',
@@ -30,7 +30,7 @@ export async function load(url, context, next) {
 }`;
 register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 
-const ui = globalThis.__pg = { app: { registerExtension() {} }, toasts: [] };
+const ui = globalThis.__pg = { app: { registerExtension(extension) { ui.extension = extension; } }, toasts: [] };
 const { libraryPromptBar, libraryIsDirty, browseLibraryPrompt, clearLibraryPrompt, stepLibraryPrompt, saveLibraryPrompt, textPanel, syncImageInputs, setupNode, migrateMaxLength } = await import("../js/prompt_generator.js");
 
 function element(tag, cls, text) {
@@ -53,6 +53,24 @@ ui.button = (label, options = {}) => {
   return result;
 };
 globalThis.document = { getElementById: () => ({}), body: { append() {} }, activeElement: null };
+
+test("deprecated options node displays notice and removes restored sockets", async () => {
+  function OptionsNode() {}
+  await ui.extension.beforeRegisterNodeDef(OptionsNode, { name: "PromptGenOptions" }, ui.app);
+  const node = new OptionsNode();
+  node.setSize = () => {};
+  node.onNodeCreated();
+  const message = ui.cardConfig.rows[0].panel().element.textContent;
+  assert.match(message, /no longer needed/i);
+  assert.match(message, /settings and image connections must be set up again/i);
+  node.inputs = [{ name: "image2", link: 1 }, { name: "image3", link: null }];
+  node.outputs = [{ name: "options", links: [2] }];
+  node.removeInput = (index) => node.inputs.splice(index, 1);
+  node.removeOutput = (index) => node.outputs.splice(index, 1);
+  node.onConfigure();
+  assert.deepEqual(node.inputs, []);
+  assert.deepEqual(node.outputs, []);
+});
 
 function imageNode(inputs) {
   return {

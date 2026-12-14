@@ -108,10 +108,10 @@ export function holdNodeMinWidth(widget, minWidth) {
 }
 
 // A panel that takes whatever height the node has left over (a preview).
-export function fillNodeHeight(widget, { minWidth = 0, minHeight = 0 } = {}) {
+export function fillNodeHeight(widget, { minWidth = 0, minHeight = 0, frame = WIDGET_FRAME } = {}) {
   if (!widget) return widget;
   const panel = widget.element;
-  const holdHeight = (height) => holdVueMinHeight(panel, height - WIDGET_FRAME);
+  const holdHeight = (height) => holdVueMinHeight(panel, height - frame);
   delete widget.computeSize;
   widget.computeLayoutSize = (node) => {
     const height = resolve(minHeight);

@@ -11,6 +11,7 @@ import { PROMPT_ADVANCED_ENDPOINT_PREFIX, SYSTEM_PROMPTS_ENDPOINT_PREFIX, buildS
 import { mayLeavePrompt } from "./prompt_unsaved.js";
 
 const NODE_NAME = "PromptGenerator";
+const OPTIONS_NOTICE_NAME = "PromptGenOptions";
 const MIN_WIDTH = 380;
 const TEXT_MIN_HEIGHT = 90;
 const CSS_ID = "pg-css-v2";
@@ -713,9 +714,29 @@ function setupNode(node) {
     });
 }
 
+function removeOptionsNoticeSlots(node) {
+    for (let i = (node.inputs?.length ?? 0) - 1; i >= 0; i--) node.removeInput(i);
+    for (let i = (node.outputs?.length ?? 0) - 1; i >= 0; i--) node.removeOutput(i);
+}
+
+function optionsNoticePanel() {
+    const message = el("div", "", "This node is no longer needed. Use Prompt Generator's Options and image inputs instead. Previous settings and image connections must be set up again.");
+    message.style.cssText = "white-space:normal;line-height:1.5";
+    return { element: message };
+}
+
 app.registerExtension({
     name: "comfyui-prompt-manager.generator",
     async beforeRegisterNodeDef(nodeType, nodeData, app) {
+        if (nodeData.name === OPTIONS_NOTICE_NAME) {
+            chainCallback(nodeType.prototype, "onNodeCreated", function () {
+                mountCard(this, { minWidth: 320, rows: [{ panel: optionsNoticePanel, height: 85 }] });
+                this.setSize([320, 130]);
+            });
+            chainCallback(nodeType.prototype, "onConfigure", function () {
+                removeOptionsNoticeSlots(this);
+            });
+        }
         if (nodeData.name === NODE_NAME) {
             hideInputsInDef(nodeData, ["system_prompt", "prompt", "engine", "model", "text_encoder", "format_as_json", "enable_thinking", "stop_server_after", "clear_vram_on_run", "seed", ...GENERATOR_SETTINGS]);
             chainCallback(nodeType.prototype, "onNodeCreated", function () {

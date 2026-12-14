@@ -13,6 +13,18 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "_generator_options_tests"
 
+class DeprecatedOptionsNoticeTests(unittest.TestCase):
+    def test_notice_has_no_sockets(self):
+        from importlib.util import module_from_spec, spec_from_file_location
+        spec = spec_from_file_location("options_notice", ROOT / "nodes" / "prompt_generator_options.py")
+        module = module_from_spec(spec)
+        spec.loader.exec_module(module)
+        node = module.PromptGenOptions
+        self.assertTrue(node.DEPRECATED)
+        self.assertEqual(node.INPUT_TYPES(), {"required": {}})
+        self.assertEqual(node.RETURN_TYPES, ())
+        self.assertEqual(node().notice(), ())
+
 
 class GeneratorOptionsTests(unittest.TestCase):
     @classmethod

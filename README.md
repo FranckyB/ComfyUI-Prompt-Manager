@@ -7,11 +7,13 @@ ComfyUI Prompt Manager is a prompt toolkit for ComfyUI. It helps you manage, sav
 
 [See Node Reference](docs/feature-reference.md)
 
-[See what changed in the UI update](docs/README.md)
+[See the node guide](docs/README.md)
 
 [See Prompt Composer](#prompt-composer)
 
-**UI update (3.1.0).** Prompt Manager now shares its look with [FBnodes](https://github.com/FranckyB/ComfyUI-FBnodes) and H3 RefMod Picker. One design across the three add-ons, on the classic canvas and in Nodes 2.0. There is a new **Prompt Manager**. The previous one and Prompt Manager (Basic) are still in the menu, marked legacy, and your saved workflows still open. If something in the new layout feels wrong, it will get fixed.
+**UI update in 3.1.0:** Prompt Manager has a refreshed look across its nodes and browser.
+
+Prompt Manager shares its appearance with [FBnodes](https://github.com/FranckyB/ComfyUI-FBnodes) and H3 RefMod Picker on the classic canvas and in Nodes 2.0. The previous Prompt Manager and Prompt Manager (Basic) remain available as legacy nodes for saved workflows.
 
 In settings, **FBnodes > Appearance > Node appearance** offers Midnight Harbor (the original blue), Porcelain, Quiet Graphite, Ember Workshop, Twilight Garden, and ComfyUI's theme colors. The choice is shared with FBnodes and RefMod Picker. Manually colored node outlines are preserved.
 
@@ -95,18 +97,18 @@ Workflow examples are provided to help understand the basics.
 - If you want the Prompt Generator dropdowns to show only your local models, enable `Hide downloadable built-in models` in these settings.
 - Prompt Generator defaults are configured there: the preferred native text encoder, and llama.cpp paths if you use the Llama engine.
 - The Prompt Generator's system prompts are fully user-customizable. They're stored in `user/default/Prompt-Manager/prompt_generator_data.json` and can be created and edited with the **Prompt Library Hub** (sidebar) — your custom prompts then show up directly in the Prompt Generator node.
-- **Edit / Generate Prompt MiniMax Outpaint** writes a MiniMax H3 Image outpaint prompt: connect the outpaint canvas (the picture on its gray-padded canvas, e.g. Load Image+'s `canvas` with Pad on) and optionally say what you want in the new area. Existing installs get it with the Prompt Library Hub's re-import of the default prompts.
+- **Edit / Generate Prompt MiniMax Outpaint** writes a MiniMax H3 Image outpaint prompt: connect the outpaint canvas (the picture on its gray-padded canvas, e.g. Load Image+'s `image` output with Pad on) and optionally say what you want in the new area. Existing installs get it with the Prompt Library Hub's re-import of the default prompts.
 
 ## Documentation
 
 - Detailed node reference: [docs/feature-reference.md](docs/feature-reference.md)
-- UI update, node by node: [docs/README.md](docs/README.md)
+- Node guide: [docs/README.md](docs/README.md)
 
 ## Prompt Composer
 
 Prompt Composer is a visual prompt builder for assembling full prompts from reusable fragments such as characters, expressions, attire, action, lighting, ambience, style, environment, and camera.
 
-The Prompt Composer library now uses a more flexible v2 format built around prompt groups. This makes it much easier to add new groups, organize categories inside them, keep subject behavior per group, and manage larger prompt libraries without relying on the older flat composer JSON layout.
+The Prompt Composer library uses a v2 format built around prompt groups, with categories and subject behavior for organizing prompt fragments.
 
 - Compose output before or after the selected prompt source, or use it on its own.
 - Return output as plain text or JSON.
@@ -129,15 +131,15 @@ Node-side Prompt Composer controls include:
 
 ### Saving And Reloading Composer Workflows
 
-The **Library Manager** node (formerly Compose Manager, and replacing Recipe Manager) saves and reloads the `manager_data` of **Prompt Manager**, the **Recipe** nodes, **Prompt Composer** and **Prompt Layout Builder**; they all share the `MANAGER_DATA` type. The Prompt Browser marks their entries **P**, **C** and **L** (recipes show under Type: Recipe). Connect Library Manager's `manager_data` to Prompt Composer's `manager_data` input to restore a saved Composer setup.
+The **Library Manager** node saves and reloads the `manager_data` of **Prompt Manager**, the **Recipe** nodes, **Prompt Composer** and **Prompt Layout Builder**; they all share the `MANAGER_DATA` type. The Prompt Browser marks their entries **P**, **C** and **L** (recipes show under Type: Recipe). Connect Library Manager's `manager_data` to Prompt Composer's `manager_data` input to restore a saved Composer setup.
 
-To restore a saved Composer setup in **Prompt Composer**, use the **second row of toggles** on the node:
+To restore a saved Composer setup in **Prompt Composer**, use the input toggles on the node:
 
-- **Sync** rebuilds the Prompt Composer graph from the incoming `compose_data`
-- **Prompt** uses the prompt stored in the incoming `compose_data`
-- **LoRA** uses the LoRAs stored in the incoming `compose_data`
+- **Sync** reloads the Composer card state from the incoming `manager_data`
+- **Prompt** uses the prompt stored in the incoming `manager_data`, or the connected prompt if none is saved
+- **LoRA** uses the saved LoRA input from the incoming `manager_data`
 
-This allows `compose_data` to take priority over directly connected prompt and LoRA inputs when those toggles are enabled.
+The Prompt and LoRA toggles select saved inputs instead of directly connected prompt and LoRA inputs.
 
 <div align="center">
   <figcaption>Use Prompt Composer to build prompts from reusable fragments, including random multi-prompt groups.</figcaption>

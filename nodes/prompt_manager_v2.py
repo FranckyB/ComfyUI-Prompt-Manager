@@ -228,8 +228,9 @@ class PromptManagerV2:
         shown_words = _trigger_rows(entry.get("trigger_words"), trigger_words, word_overrides)
         final_output = _with_trigger_words(output_text, [word["text"] for word in shown_words if word["active"] and not word["removed"]])
 
-        # Saver nodes embed the final prompt as typed text, not the link that fed it.
-        record_prompt(unique_id, final_output, extra_pnginfo, api_prompt, toggle="use_prompt_input", link_input="prompt", text_index=4)
+        # The text on the node after the run: the incoming prompt when that input is on, otherwise what was typed.
+        # Save nodes embed the workflow from queue time, so this is written into that copy (toggle off, link dropped).
+        record_prompt(unique_id, output_text, extra_pnginfo, api_prompt, toggle="use_prompt_input", link_input="prompt", text_index=4)
 
         filled = [slot for slot in MODEL_SLOT_KEYS if stacks[slot]]
         lora_output = stacks if len(filled) > 1 else (stacks[filled[0]] if filled else [])

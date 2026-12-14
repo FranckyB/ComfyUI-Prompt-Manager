@@ -23,7 +23,7 @@
 //       on every refresh (a panel whose content wraps)
 //   { group: "more", label: "More", tools? }   later rows with group: "more" fold under it
 //       tools: (node, card) => ({ element, sync?(values) }) at the header's right
-// Options: minWidth, first (place before the node's other DOM widgets).
+// Options: minWidth, margin, first (place before the node's other DOM widgets).
 import { chainCallback, el, keepDomWidgetWidthAuto, keepKeyInField } from "./dom.js";
 import { notifyChange } from "./comfy.js";
 import { button as makeButton, info as infoIcon, segmented, toggleSwitch } from "./controls.js";
@@ -34,7 +34,6 @@ import { ensureKitCss, FONT, GROUP_HEIGHT, ROW_HEIGHT, themeNodeElement, UNIT_SL
 import { comboValues, commitWidgetValue, findWidget, hideWidgetFace, isWidgetHidden, watchPromotedWidgets, widgetLinked, widgetSlot, widgetTooltip } from "./widgets.js";
 
 export const CARD_WIDGET = "fbui_card";
-const WRAPPER_TOP = 10;
 // Widths the kit used to force on every card. A node still sitting on one of
 // them was not sized by hand, so it can shrink to the width it needs now.
 const OLD_WIDTH_FLOORS = new Set([260, 280]);
@@ -53,7 +52,7 @@ function isFloatWidget(widget) {
   return step !== undefined ? !Number.isInteger(Number(step)) : !Number.isInteger(Number(widget?.value));
 }
 
-export function mountCard(node, { rows, minWidth = 280, first = false } = {}) {
+export function mountCard(node, { rows, minWidth = 280, first = false, margin = WIDGET_FRAME / 2 } = {}) {
   ensureKitCss();
   const root = el("div", "fbui-card");
   themeNodeElement(node, root);
@@ -313,14 +312,14 @@ export function mountCard(node, { rows, minWidth = 280, first = false } = {}) {
   const labelWidth = Math.max(0, ...[...root.querySelectorAll(":scope > .fbui-row > .fbui-label")].map((label) => measure.measureText(label.textContent).width + (label.querySelector(".fbui-info") ? 20 : 0)));
   if (labelWidth > 0) root.style.setProperty("--fbui-label-w", `${Math.ceil(labelWidth) + 2}px`);
 
-  const widget = node.addDOMWidget(CARD_WIDGET, CARD_WIDGET, root, { serialize: false, hideOnZoom: false });
+  const widget = node.addDOMWidget(CARD_WIDGET, CARD_WIDGET, root, { serialize: false, hideOnZoom: false, margin });
   keepDomWidgetWidthAuto(widget);
   // options.serialize only keeps it out of the prompt; saves skip a widget
   // whose own serialize is false.
   widget.serialize = false;
   card.widget = widget;
-  const declared = () => card.height + WIDGET_FRAME;
-  if (rows.some((row) => row.grow)) fillNodeHeight(widget, { minWidth, minHeight: declared });
+  const declared = () => card.height + margin * 2;
+  if (rows.some((row) => row.grow)) fillNodeHeight(widget, { minWidth, minHeight: declared, frame: margin * 2 });
   else pinHeight(widget, declared, minWidth);
   if (first && Array.isArray(node.widgets)) {
     const index = node.widgets.indexOf(widget);
@@ -342,8 +341,8 @@ export function mountCard(node, { rows, minWidth = 280, first = false } = {}) {
     const cardY = Number(card.widget?.y);
     if (card.disposed || !Number.isFinite(cardY)) return null;
     const top = card.rowTop.get(name);
-    if (top === undefined) return cardY + WRAPPER_TOP;
-    return socketWidgetY(cardY, WRAPPER_TOP, top, card.rowSpan.get(name) ?? ROW_HEIGHT);
+    if (top === undefined) return cardY + margin;
+    return socketWidgetY(cardY, margin, top, card.rowSpan.get(name) ?? ROW_HEIGHT);
   };
   const socketed = [];
   for (const name of new Set([...managed, ...(node.inputs ?? []).map((input) => input.widget?.name).filter(Boolean)])) {
@@ -365,7 +364,7 @@ export function mountCard(node, { rows, minWidth = 280, first = false } = {}) {
     node.getWidgetOnPos = function (canvasX, canvasY, includeDisabled) {
       const found = originalGetWidgetOnPos.call(this, canvasX, canvasY, includeDisabled);
       if (card.disposed || found !== card.widget || !globalThis.app?.canvas?.linkConnector?.isConnecting) return found;
-      const localY = canvasY - this.pos[1] - Number(card.widget.y) - WRAPPER_TOP;
+      const localY = canvasY - this.pos[1] - Number(card.widget.y) - margin;
       for (const entry of card.entries) {
         const name = entry.names?.[0];
         const top = card.rowTop.get(name);

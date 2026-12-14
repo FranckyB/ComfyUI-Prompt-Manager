@@ -88,7 +88,7 @@ Allows downloading of 3 different sizes of Unsloth's Qwen 3.5, but users are fre
 - Connect an image to `image_1` to reveal `image_2`, and so on, up to 10 inputs. Each input also accepts an image batch. Images are sent in input order.
 - Expand **Options** to set sampling parameters, Llama context and GPU, Native maximum length, and console logging. Native max length defaults to 4096 for both modes; increase it manually if thinking is cut off. Context and Max length appear for their respective engines.
 
-The **Prompt Generator Options** node has been removed. Older workflows that used it must be updated to use the integrated settings and image inputs. Create or edit system prompts in the Prompt Library Hub instead of using instruction overrides.
+The deprecated **Prompt Generator Options** node is a notice only, with no inputs or outputs. Older workflows that used it must be updated to use the integrated settings and image inputs; the old settings and connections are not transferred. Create or edit system prompts in the Prompt Library Hub instead of using instruction overrides.
 
 ### Prompt Library Hub
 The **Prompts** button in ComfyUI's left sidebar opens the Prompt Library Hub (hide it with Settings > Prompt Manager > 4. Advanced Preferences > Show Prompts Sidebar Button): one place to browse, edit, import and export every Prompt Manager library. It has three sections:
