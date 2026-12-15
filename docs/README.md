@@ -18,7 +18,7 @@ Existing workflows can continue to use them; for a new workflow, use Prompt Mana
 ## The browser and the other nodes
 
 - The **Prompt Browser** is available through the sidebar **Prompts** button and from nodes. Browse categories in a grid or list and edit entries in the browser
-- **Prompt Generator** creates prompts, **Prompt Extractor** reads metadata, and **Prompt Layout Builder** arranges scene elements
+- **Prompt Generator** creates prompts (the previous version remains as **Prompt Generator (legacy)**), **Prompt Extractor** reads metadata, and **Prompt Layout Builder** arranges scene elements
 - **Prompt Composer** builds prompts from a grid of reusable fragments
 - **Recipe Model Picker**, **Bbox Converter**, **Recipe Relay**, and **Recipe Renderer** provide additional workflow tools
 

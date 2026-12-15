@@ -10,8 +10,7 @@ import { getHideNSFW, openPromptBrowserForSave, setHideNSFW, showThumbnailBrowse
 import { PROMPT_ADVANCED_ENDPOINT_PREFIX, SYSTEM_PROMPTS_ENDPOINT_PREFIX, buildSavePromptRequestBodyForEndpoint, getCategoryPromptEntries, isHiddenPromptEntryKey } from "./prompt_store_adapters.js";
 import { mayLeavePrompt } from "./prompt_unsaved.js";
 
-const NODE_NAME = "PromptGenerator";
-const OPTIONS_NOTICE_NAME = "PromptGenOptions";
+const NODE_NAME = "PromptGeneratorV2";
 const MIN_WIDTH = 380;
 const TEXT_MIN_HEIGHT = 90;
 const CSS_ID = "pg-css-v2";
@@ -22,12 +21,12 @@ const ENGINE_TITLES = {
     native: "ComfyUI runs a .safetensors text encoder from models/text_encoders itself. Recommended: Comfy manages its memory.",
     llama: "A llama.cpp server runs a GGUF model.",
 };
-const GENERATOR_SETTINGS = ["use_model_default_sampling", "temperature", "top_k", "top_p", "min_p", "repeat_penalty", "context_size", "max_length", "gpu_device", "show_everything_in_console"];
-const MAX_IMAGES = 10;
+const GENERATOR_SETTINGS = ["use_system_input", "use_user_input", "use_model_default_sampling", "temperature", "top_k", "top_p", "min_p", "repeat_penalty", "context_size", "max_length", "gpu_device", "show_everything_in_console"];
 
 const GUIDE = [
     "Pick a system prompt with ◀ ▶ or click its name to browse them.",
     "Write a prompt, connect an image, or both.",
+    "Connect the system_prompt or user_prompt input, then turn on System or User in Options to use it instead.",
     "Click the name to browse saved prompts, the disk to save, ◀ ▶ to step through them, or × to clear.",
     ["Native", "ComfyUI runs any .safetensors text encoder in models/text_encoders. Recommended, for the memory handling."],
     ["Llama", "a llama.cpp server runs a GGUF model, if you prefer that."],
@@ -46,6 +45,7 @@ function ensureCss() {
 .pg-name span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fbui-btn.pg-save.dirty{border-color:${T.brand}}
 .pg-text.fbui-text{width:100%;height:100%;min-height:${TEXT_MIN_HEIGHT}px;padding:6px 8px;box-sizing:border-box;resize:none;pointer-events:auto}
+.pg-source-ghost{opacity:.42;filter:grayscale(.45)}
 `;
     document.head.append(style);
 }
@@ -146,6 +146,11 @@ function systemPromptBar(node) {
     return {
         element: bar,
         sync(values) {
+            const useInput = promptInputOn(node, values, "use_system_input");
+            bar.classList.toggle("pg-source-ghost", useInput);
+            name.disabled = useInput;
+            back.disabled = useInput;
+            next.disabled = useInput;
             label.textContent = String(values.system_prompt ?? "").replace(" / ", " : ");
             name.title = `System prompt: ${values.system_prompt ?? ""}\nClick to browse the system prompts`;
         },
@@ -522,6 +527,9 @@ function textPanel(name, placeholder) {
                 area.placeholder = typeof placeholder === "function" ? placeholder(values) : placeholder;
                 const shown = String(values[name] ?? "");
                 if (area.value !== shown && (held() || document.activeElement !== area)) area.value = shown;
+                const useInput = name === "prompt" && promptInputOn(node, values, "use_user_input");
+                area.readOnly = useInput;
+                area.classList.toggle("pg-source-ghost", useInput);
             },
         };
     };
@@ -608,38 +616,40 @@ function encoderGroup(value) {
 }
 
 const isNative = (node) => findWidget(node, "engine")?.value === "native";
+
+// Each prompt-input toggle and the socket it reads.
+const PROMPT_INPUT_TOGGLES = { use_system_input: "input_system", use_user_input: "input_user" };
+
+function inputLinked(node, name) {
+    const slot = node.inputs?.findIndex((input) => input.name === name) ?? -1;
+    if (slot < 0) return false;
+    try {
+        if (node.graph && typeof node.isInputConnected === "function") return node.isInputConnected(slot);
+    } catch {
+        // Fall back to the slot's own link below.
+    }
+    return node.inputs[slot].link != null;
+}
+
+const promptInputOn = (node, values, toggle) => values[toggle] === true && inputLinked(node, PROMPT_INPUT_TOGGLES[toggle]);
+
+// A toggle whose input is not connected is switched off, so it never stays on unseen.
+function releaseUnlinkedPromptInputs(node) {
+    let changed = false;
+    for (const [toggle, input] of Object.entries(PROMPT_INPUT_TOGGLES)) {
+        const widget = findWidget(node, toggle);
+        if (widget?.value === true && !inputLinked(node, input)) {
+            widget.value = false;
+            changed = true;
+        }
+    }
+    if (changed) node._pg?.card?.refresh?.();
+}
 const customSampling = (values) => values.use_model_default_sampling === false;
 
 function migrateMaxLength(node) {
     const widget = findWidget(node, "max_length");
     if (widget?.value === 0) widget.value = 4096;
-}
-
-function syncImageInputs(node) {
-    if (!Array.isArray(node.inputs)) return;
-    const legacy = node.inputs.find((input) => (input.name === "images" || input.name === "image") && input.link != null);
-    if (legacy) {
-        const first = node.inputs.findIndex((input) => input.name === "image_1");
-        if (first < 0 || node.inputs[first].link == null) {
-            if (first >= 0) node.removeInput(first);
-            legacy.name = "image_1";
-            legacy.localized_name = "image_1";
-        }
-    }
-    for (let i = node.inputs.length - 1; i >= 0; i--) {
-        const input = node.inputs[i];
-        if (input.name === "options" || (["images", "image"].includes(input.name) && input.link == null)) node.removeInput(i);
-    }
-    const numbered = () => node.inputs.filter((input) => /^image_[1-9]\d*$/.test(input.name));
-    const highestLinked = Math.max(0, ...numbered().filter((input) => input.link != null).map((input) => Number(input.name.slice(6))));
-    const last = Math.min(MAX_IMAGES, highestLinked + 1);
-    for (let i = node.inputs.length - 1; i >= 0; i--) {
-        const input = node.inputs[i];
-        if (/^image_[1-9]\d*$/.test(input.name) && Number(input.name.slice(6)) > last && input.link == null) node.removeInput(i);
-    }
-    for (let i = 1; i <= last; i++) {
-        if (!node.inputs.some((input) => input.name === `image_${i}`)) node.addInput(`image_${i}`, "IMAGE");
-    }
 }
 
 // ---------------------------------------------------------------- node
@@ -670,6 +680,15 @@ function setupNode(node) {
             },
             {
                 group: "options",
+                label: "Prompt inputs",
+                widgets: ["use_system_input", "use_user_input"],
+                control: chipPair(
+                    ["use_system_input", (n) => ({ text: "System", title: "Use the system_prompt input instead of the selected system prompt (connect it to enable)", active: () => inputLinked(n, "input_system") })],
+                    ["use_user_input", (n) => ({ text: "User", title: "Use the user_prompt input instead of the prompt text area (connect it to enable)", active: () => inputLinked(n, "input_user") })],
+                ),
+            },
+            {
+                group: "options",
                 label: "Memory",
                 widgets: ["stop_server_after", "clear_vram_on_run"],
                 control: chipPair(
@@ -695,10 +714,9 @@ function setupNode(node) {
     // The bar is a panel, so a new pick redraws the card here.
     chainCallback(findWidget(node, "system_prompt"), "callback", () => pg.card.refresh());
     helpBadge(node, GUIDE);
-    syncImageInputs(node);
-    chainCallback(node, "onConnectionsChange", () => queueMicrotask(() => syncImageInputs(node)));
+    chainCallback(node, "onConnectionsChange", () => queueMicrotask(() => releaseUnlinkedPromptInputs(node)));
     chainCallback(node, "onConfigure", () => {
-        syncImageInputs(node);
+        queueMicrotask(() => releaseUnlinkedPromptInputs(node));
         migrateMaxLength(node);
         applyNativeEncoderChoices(node);
         // Legacy labels such as "Enhance Prompt (Image)" migrate at once so an immediate queue never sends them.
@@ -714,29 +732,9 @@ function setupNode(node) {
     });
 }
 
-function removeOptionsNoticeSlots(node) {
-    for (let i = (node.inputs?.length ?? 0) - 1; i >= 0; i--) node.removeInput(i);
-    for (let i = (node.outputs?.length ?? 0) - 1; i >= 0; i--) node.removeOutput(i);
-}
-
-function optionsNoticePanel() {
-    const message = el("div", "", "This node is no longer needed. Use Prompt Generator's Options and image inputs instead. Previous settings and image connections must be set up again.");
-    message.style.cssText = "white-space:normal;line-height:1.5";
-    return { element: message };
-}
-
 app.registerExtension({
-    name: "comfyui-prompt-manager.generator",
+    name: "comfyui-prompt-manager.generator-v2",
     async beforeRegisterNodeDef(nodeType, nodeData, app) {
-        if (nodeData.name === OPTIONS_NOTICE_NAME) {
-            chainCallback(nodeType.prototype, "onNodeCreated", function () {
-                mountCard(this, { minWidth: 320, rows: [{ panel: optionsNoticePanel, height: 85 }] });
-                this.setSize([320, 130]);
-            });
-            chainCallback(nodeType.prototype, "onConfigure", function () {
-                removeOptionsNoticeSlots(this);
-            });
-        }
         if (nodeData.name === NODE_NAME) {
             hideInputsInDef(nodeData, ["system_prompt", "prompt", "engine", "model", "text_encoder", "format_as_json", "enable_thinking", "stop_server_after", "clear_vram_on_run", "seed", ...GENERATOR_SETTINGS]);
             chainCallback(nodeType.prototype, "onNodeCreated", function () {

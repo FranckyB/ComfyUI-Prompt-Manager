@@ -24,14 +24,14 @@ export async function resolve(specifier, context, next) {
 export async function load(url, context, next) {
   const result = await next(url, context);
   if (url.endsWith("/js/prompt_generator.js")) {
-    return { ...result, format: "module", source: result.source.toString() + "\\nexport { libraryPromptBar, libraryIsDirty, browseLibraryPrompt, clearLibraryPrompt, stepLibraryPrompt, saveLibraryPrompt, textPanel, syncImageInputs, setupNode, migrateMaxLength };" };
+    return { ...result, format: "module", source: result.source.toString() + "\\nexport { libraryPromptBar, libraryIsDirty, browseLibraryPrompt, clearLibraryPrompt, stepLibraryPrompt, saveLibraryPrompt, textPanel, systemPromptBar, setupNode, migrateMaxLength };" };
   }
   return result;
 }`;
 register(`data:text/javascript,${encodeURIComponent(hooks)}`);
 
 const ui = globalThis.__pg = { app: { registerExtension(extension) { ui.extension = extension; } }, toasts: [] };
-const { libraryPromptBar, libraryIsDirty, browseLibraryPrompt, clearLibraryPrompt, stepLibraryPrompt, saveLibraryPrompt, textPanel, syncImageInputs, setupNode, migrateMaxLength } = await import("../js/prompt_generator.js");
+const { libraryPromptBar, libraryIsDirty, browseLibraryPrompt, clearLibraryPrompt, stepLibraryPrompt, saveLibraryPrompt, textPanel, systemPromptBar, setupNode, migrateMaxLength } = await import("../js/prompt_generator.js");
 
 function element(tag, cls, text) {
   const classes = new Set();
@@ -54,66 +54,8 @@ ui.button = (label, options = {}) => {
 };
 globalThis.document = { getElementById: () => ({}), body: { append() {} }, activeElement: null };
 
-test("deprecated options node displays notice and removes restored sockets", async () => {
-  function OptionsNode() {}
-  await ui.extension.beforeRegisterNodeDef(OptionsNode, { name: "PromptGenOptions" }, ui.app);
-  const node = new OptionsNode();
-  node.setSize = () => {};
-  node.onNodeCreated();
-  const message = ui.cardConfig.rows[0].panel().element.textContent;
-  assert.match(message, /no longer needed/i);
-  assert.match(message, /settings and image connections must be set up again/i);
-  node.inputs = [{ name: "image2", link: 1 }, { name: "image3", link: null }];
-  node.outputs = [{ name: "options", links: [2] }];
-  node.removeInput = (index) => node.inputs.splice(index, 1);
-  node.removeOutput = (index) => node.outputs.splice(index, 1);
-  node.onConfigure();
-  assert.deepEqual(node.inputs, []);
-  assert.deepEqual(node.outputs, []);
-});
-
-function imageNode(inputs) {
-  return {
-    inputs,
-    addInput(name, type) { this.inputs.push({ name, type, link: null }); },
-    removeInput(index) { this.inputs.splice(index, 1); },
-  };
-}
-
-test("image inputs grow and shrink without removing connected slots", () => {
-  const node = imageNode([{ name: "images", link: null },
-    ...Array.from({ length: 10 }, (_, i) => ({ name: `image_${i + 1}`, link: null }))]);
-  syncImageInputs(node);
-  assert.deepEqual(node.inputs.map((input) => input.name), ["image_1"]);
-  node.inputs[0].link = 10;
-  syncImageInputs(node);
-  node.inputs[1].link = 11;
-  syncImageInputs(node);
-  assert.deepEqual(node.inputs.map((input) => input.name), ["image_1", "image_2", "image_3"]);
-  node.inputs[0].link = null;
-  syncImageInputs(node);
-  assert.equal(node.inputs[1].link, 11);
-  node.inputs[1].link = null;
-  syncImageInputs(node);
-  assert.deepEqual(node.inputs.map((input) => input.name), ["image_1"]);
-});
-
-test("no additional image input appears after image_10 is connected", () => {
-  const node = imageNode(Array.from({ length: 10 }, (_, i) => ({ name: `image_${i + 1}`, link: i + 1 })));
-  syncImageInputs(node);
-  assert.equal(node.inputs.length, 10);
-  assert.equal(node.inputs.at(-1).name, "image_10");
-});
-
-test("legacy image links survive workflow configuration", () => {
-  const node = imageNode([{ name: "images", link: 7 }, { name: "options", link: 8 }]);
-  syncImageInputs(node);
-  assert.deepEqual(node.inputs.map(({ name, link }) => [name, link]), [["image_1", 7], ["image_2", null]]);
-});
-
 test("engine and sampling settings show only relevant options", () => {
-  const node = imageNode([{ name: "image_1", link: null }]);
-  node.widgets = [{ name: "system_prompt" }, { name: "text_encoder", value: "" }];
+  const node = { inputs: [], widgets: [{ name: "system_prompt" }, { name: "text_encoder", value: "" }] };
   ui.fetch = async () => ({ ok: true, json: async () => ({}) });
   setupNode(node);
   const rows = ui.cardConfig.rows;
@@ -124,6 +66,31 @@ test("engine and sampling settings show only relevant options", () => {
   assert.equal(row("gpu_device").when({ engine: "native" }), false);
   assert.equal(row("temperature").when({ use_model_default_sampling: false }), true);
   assert.equal(row("temperature").when({ use_model_default_sampling: true }), false);
+  assert.deepEqual(rows.find((entry) => entry.label === "Prompt inputs").widgets, ["use_system_input", "use_user_input"]);
+  for (const name of ["input_system", "input_user"]) {
+    assert.equal(rows.some((entry) => entry.widget === name || entry.widgets?.includes(name)), false);
+  }
+});
+
+test("enabled prompt inputs ghost their local fields", () => {
+  const node = {
+    inputs: [
+      { name: "input_system", link: 1 },
+      { name: "input_user", link: 2 },
+    ],
+  };
+  const system = systemPromptBar(node);
+  system.sync({ system_prompt: "Image / Enhance", use_system_input: true });
+  assert.equal(system.element.classList.contains("pg-source-ghost"), true);
+  assert.equal(system.element.children[1].disabled, true);
+
+  const local = textPanel("prompt", "Enter prompt…")(node, { setWidget() {} });
+  local.sync({ prompt: "local prompt", use_user_input: true });
+  assert.equal(local.element.readOnly, true);
+  assert.equal(local.element.classList.contains("pg-source-ghost"), true);
+  local.sync({ prompt: "local prompt", use_user_input: false });
+  assert.equal(local.element.readOnly, false);
+  assert.equal(local.element.classList.contains("pg-source-ghost"), false);
 });
 
 test("saved zero max length migrates without changing explicit lengths", () => {

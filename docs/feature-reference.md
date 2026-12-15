@@ -59,7 +59,7 @@ A simpler no frills version that supports only Prompts. (This is the OG node)
 - The source file must still exist and contain supported prompt metadata. LoRA slots C and D are available when the embedded recipe provides them.
 
 
-### Prompt Generator
+### Prompt Generator (V2)
 Generates prompts with ComfyUI's own text encoders (the Native engine, the default, and the one recommended for memory use). It lists every `.safetensors` in `models/text_encoders`, grouped by folder. Llama.cpp is still available if you prefer a GGUF model.
 Allows downloading of 3 different sizes of Unsloth's Qwen 3.5, but users are free to add more models in models/gguf. If found, the add-on will list them. (Refresh when adding new ones)
 
@@ -86,9 +86,12 @@ Allows downloading of 3 different sizes of Unsloth's Qwen 3.5, but users are fre
   - Any models you add in models/gguf, or any custom folder if set in preferences.
   - If you no longer want to see the built-in download entries, enable the `Hide downloadable built-in models` preference under Prompt Manager settings.
 - Connect an image to `image_1` to reveal `image_2`, and so on, up to 10 inputs. Each input also accepts an image batch. Images are sent in input order.
+- The `system_prompt` and `user_prompt` STRING inputs sit below the image inputs. Under **Options**, turn on **System** or **User** to use the connected text instead of the selected system prompt or the prompt text area. The replaced control is greyed out, and a toggle can only be turned on while its input is connected.
 - Expand **Options** to set sampling parameters, Llama context and GPU, Native maximum length, and console logging. Native max length defaults to 4096 for both modes; increase it manually if thinking is cut off. Context and Max length appear for their respective engines.
 
-The deprecated **Prompt Generator Options** node is a notice only, with no inputs or outputs. Older workflows that used it must be updated to use the integrated settings and image inputs; the old settings and connections are not transferred. Create or edit system prompts in the Prompt Library Hub instead of using instruction overrides.
+The previous **Prompt Generator (legacy)** node from the main branch remains available with its old input names; new workflows should use **Prompt Generator** (V2). The legacy node uses V2's Llama backend (or a connected CLIP encoder); its former Ollama backend is not supported.
+
+The **Prompt Generator Options (legacy)** node is available for existing **Prompt Generator (legacy)** workflows. It provides model and sampling settings, custom system-prompt instructions, and up to four additional images. Prompt Generator V2 has these controls integrated; the options node does not connect to V2. Create or edit V2 system prompts in the Prompt Library Hub instead of using instruction overrides.
 
 ### Prompt Library Hub
 The **Prompts** button in ComfyUI's left sidebar opens the Prompt Library Hub (hide it with Settings > Prompt Manager > 4. Advanced Preferences > Show Prompts Sidebar Button): one place to browse, edit, import and export every Prompt Manager library. It has three sections:

@@ -20,7 +20,9 @@ from .nodes.prompt_manager_v2 import PromptManagerV2
 from .nodes import prompt_library_routes  # the routes on the shared prompt library
 from .nodes.prompt_composer import PromptComposer
 from .nodes.library_manager import LibraryManager
-from .nodes.prompt_generator import PromptGenerator, PromptGeneratorDataStore
+from .nodes.prompt_generator import PromptGeneratorDataStore
+from .nodes.prompt_generator_v2 import PromptGeneratorV2
+from .nodes.prompt_generator_v1 import PromptGeneratorV1
 from .nodes.prompt_generator_options import PromptGenOptions
 from .nodes.prompt_generator_kill_switch import PromptGeneratorKillSwitch
 from .nodes.prompt_extractor import PromptExtractor
@@ -41,7 +43,8 @@ NODE_CLASS_MAPPINGS = {
     "PromptManager":             PromptManager,
     "PromptComposer":            PromptComposer,
     "LibraryManager":            LibraryManager,
-    "PromptGenerator":           PromptGenerator,
+    "PromptGenerator":           PromptGeneratorV1,
+    "PromptGeneratorV2":         PromptGeneratorV2,
     "PromptGenOptions":          PromptGenOptions,
     "PromptGeneratorKillSwitch": PromptGeneratorKillSwitch,
     "PromptExtractor":           PromptExtractor,
@@ -67,8 +70,9 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "PromptManager":              "Prompt Manager (Basic, legacy)",
     "PromptComposer":             "Prompt Composer",
     "LibraryManager":             "Library Manager",
-    "PromptGenerator":            "Prompt Generator",
-    "PromptGenOptions":           "Prompt Generator Options (deprecated)",
+    "PromptGenerator":            "Prompt Generator (legacy)",
+    "PromptGeneratorV2":          "Prompt Generator",
+    "PromptGenOptions":           "Prompt Generator Options (legacy)",
     "PromptGeneratorKillSwitch":  "Prompt Generator Kill Switch",
     "PromptExtractor":            "Prompt Extractor",
     "SimplePromptExtractor":      "Simple Prompt Extractor",
@@ -99,4 +103,4 @@ try:
 except Exception as e:
     print(f"[PromptManager] Backup initialization skipped: {e}")
 
-print("[PromptManager] Nodes registered: Prompt Manager, Prompt Composer, Prompt Generator, Prompt Generator Kill Switch, Prompt Extractor, Recipe Extractor, Recipe Builder, Recipe Renderer, Recipe Relay, Library Manager")
+print("[PromptManager] Nodes registered: Prompt Manager, Prompt Composer, Prompt Generator V2, Prompt Generator (legacy), Prompt Generator Kill Switch, Prompt Extractor, Recipe Extractor, Recipe Builder, Recipe Renderer, Recipe Relay, Library Manager")

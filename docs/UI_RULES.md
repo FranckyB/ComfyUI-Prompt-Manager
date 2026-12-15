@@ -40,7 +40,8 @@ A run that pauses for a choice (Save Image+ review; Video Review next) uses the 
 - Picking pauses the timer. A queue cancel ends the wait at once.
 
 ## Workflow compatibility
-- Never rename, reorder or remove Python inputs. Append new inputs at the end.
+- Never rename, reorder or remove Python inputs from a released node identity. A new, undeployed node version can establish its schema before release; then append new inputs at the end.
+- Inputs that grow (more image sockets as each is connected) use ComfyUI's `io.Autogrow` on a V3 `io.ComfyNode` (see `nodes/prompt_generator_v2.py`). The frontend inserts new slots inside the group and relinks safely, so fixed sockets can sit below it. Do not add or move sockets by hand in JS: the frontend keeps links in a link store, and a hand-made reorder can desync them.
 - Widgets added in JS must have `serialize = false`. The frontend skips them when saving `widgets_values`, so adding or removing them never shifts saved values.
 - Hide widgets with `hideWidget`; never splice them out of `node.widgets`.
 - Never hide a widget's input socket by removing the input or by changing its type. Both break saved workflows: links keep their saved slot index and land on the wrong input, and "any"-type nodes (Primitive, Impact switches) copy the fake type.

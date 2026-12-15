@@ -103,7 +103,7 @@ async function refreshNativeModelOptions(definition) {
 
     const placeholder = nativeEncoderPlaceholder();
     const values = [placeholder, ...models];
-    const spec = globalThis.LiteGraph?.registered_node_types?.PromptGenerator?.nodeData?.input?.optional?.text_encoder;
+    const spec = globalThis.LiteGraph?.registered_node_types?.PromptGeneratorV2?.nodeData?.input?.optional?.text_encoder;
     if (Array.isArray(spec)) {
         spec[0] = values;
         if (spec[1]) spec[1].default = placeholder;
@@ -114,7 +114,7 @@ async function refreshNativeModelOptions(definition) {
         seen.add(graph);
         for (const node of graph.nodes ?? []) {
             const kind = node?.comfyClass || node?.constructor?.comfyClass || node?.type;
-            if (kind === "PromptGenerator") {
+            if (kind === "PromptGeneratorV2") {
                 const widget = node.widgets?.find(w => w.name === "text_encoder");
                 if (widget?.options && typeof widget.options.values !== "function") {
                     widget.options.values = values;

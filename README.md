@@ -22,9 +22,10 @@ In settings, **FBnodes > Appearance > Node appearance** offers Midnight Harbor (
 - **Prompt Manager**:
   - For saving and loading Prompts.
   - These saved prompts can include LoRA stacks, trigger words, as well as thumbnails.
-- **Prompt Generator**:
+- **Prompt Generator (V2)**:
   - Generates prompts with ComfyUI's own text encoders. Llama.cpp server is supported if you prefer a GGUF model.
   - Also supports image analysis when using Vision Capable models.
+  - Prompt Generator (legacy) remains available for existing workflows.
 - **Prompt Composer**:
   - For building prompts from reusable prompt fragments such as attire, expression, action, style, ambience, and more.
   - Supports the v2 Prompt Composer library format with thumbnails, prompt groups, subject-aware group behavior, LoRAs, RefMods, random multi-prompt selection, and video/image composition modes.

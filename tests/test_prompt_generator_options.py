@@ -13,19 +13,6 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "_generator_options_tests"
 
-class DeprecatedOptionsNoticeTests(unittest.TestCase):
-    def test_notice_has_no_sockets(self):
-        from importlib.util import module_from_spec, spec_from_file_location
-        spec = spec_from_file_location("options_notice", ROOT / "nodes" / "prompt_generator_options.py")
-        module = module_from_spec(spec)
-        spec.loader.exec_module(module)
-        node = module.PromptGenOptions
-        self.assertTrue(node.DEPRECATED)
-        self.assertEqual(node.INPUT_TYPES(), {"required": {}})
-        self.assertEqual(node.RETURN_TYPES, ())
-        self.assertEqual(node().notice(), ())
-
-
 class GeneratorOptionsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -51,7 +38,7 @@ class GeneratorOptionsTests(unittest.TestCase):
         sys.modules["comfy"] = comfy
         manager = types.ModuleType(f"{PACKAGE}.py.model_manager")
         for name in ("get_local_models", "get_model_path", "is_model_local", "download_model", "get_mmproj_path",
-                     "get_mmproj_for_model", "get_huggingface_models", "has_vision_support", "get_native_models",
+                     "get_mmproj_for_model", "get_huggingface_models", "has_vision_support", "get_native_models", "get_all_models",
                      "preferred_native_model", "resolve_native_model"):
             setattr(manager, name, mock.Mock())
         manager._preferences_cache = {}
@@ -71,7 +58,7 @@ class GeneratorOptionsTests(unittest.TestCase):
         self.fit.start()
         self.addCleanup(self.fit.stop)
 
-    def test_input_schema_exposes_settings_and_numbered_images(self):
+    def test_input_schema_exposes_settings(self):
         module = self.module
         with mock.patch.object(module, "_system_prompt_choices", return_value=["Image / Test"]), \
              mock.patch.object(module, "_default_system_prompt", return_value="Image / Test"), \
@@ -79,11 +66,96 @@ class GeneratorOptionsTests(unittest.TestCase):
              mock.patch.object(module.PromptGenerator, "_available_models", return_value=["(use default)"]):
             optional = self.node.INPUT_TYPES()["optional"]
         self.assertNotIn("options", optional)
-        self.assertEqual([name for name in optional if name.startswith("image_")],
-                         [f"image_{i}" for i in range(1, 11)])
-        self.assertTrue({"context_size", "max_length", "gpu_device", "temperature"} <= optional.keys())
+        self.assertTrue({"context_size", "max_length", "gpu_device", "temperature",
+                         "use_system_input", "use_user_input"} <= optional.keys())
         self.assertEqual(optional["max_length"][1]["default"], 4096)
         self.assertEqual(optional["max_length"][1]["min"], 1)
+
+    def test_legacy_node_keeps_main_input_names_and_is_deprecated(self):
+        legacy = importlib.import_module(f"{PACKAGE}.nodes.prompt_generator_v1").PromptGeneratorV1
+        with mock.patch.object(self.module, "_system_prompt_choices", return_value=["Image / Test"]), \
+             mock.patch.object(self.module, "_default_system_prompt", return_value="Image / Test"), \
+             mock.patch.object(self.module.PromptGenerator, "_native_encoder_choices", return_value=(["encoder"], "encoder")), \
+             mock.patch.object(self.module.PromptGenerator, "_available_models", return_value=["(use default)"]):
+            optional = legacy.INPUT_TYPES()["optional"]
+        self.assertTrue(legacy.DEPRECATED)
+        self.assertIn("image", optional)
+        self.assertNotIn("images", optional)
+        self.assertTrue({"options", "clip", "prompt_input", "model"} <= optional.keys())
+
+    def test_legacy_node_adapts_inputs_to_v2(self):
+        legacy = importlib.import_module(f"{PACKAGE}.nodes.prompt_generator_v1").PromptGeneratorV1
+        with mock.patch.object(self.module.PromptGenerator, "convert_prompt", return_value=("answer", "")) as convert:
+            result = legacy().convert_prompt(
+                seed=1,
+                prompt="prompt",
+                image="image-batch",
+                clip="connected-clip",
+                options={"temperature": 0.3, "image2": "second-image", "system_prompt": "add these"},
+            )
+        self.assertEqual(result, ("answer", ""))
+        self.assertEqual(convert.call_args.kwargs["images"], "image-batch")
+        self.assertEqual(convert.call_args.kwargs["engine"], "llama")
+        self.assertEqual(convert.call_args.kwargs["clip"], "connected-clip")
+        self.assertEqual(convert.call_args.kwargs["temperature"], 0.3)
+        self.assertEqual(convert.call_args.kwargs["image_2"], "second-image")
+        self.assertEqual(convert.call_args.kwargs["legacy_options"]["system_prompt"], "add these")
+
+    def test_legacy_options_node_returns_settings_and_extra_images(self):
+        options_module = importlib.import_module(f"{PACKAGE}.nodes.prompt_generator_options")
+        with mock.patch.object(options_module.get_all_models, "return_value", ["model.gguf"]), \
+             mock.patch.object(options_module, "get_default_context_size", return_value=4096):
+            node = options_module.PromptGenOptions
+            optional = node.INPUT_TYPES()["optional"]
+            options, = node().create_options(
+                model="model.gguf",
+                image2="second-image",
+                system_prompt="custom instructions",
+                system_prompt_mode="append",
+                temperature=0.25,
+                gpu_device="1",
+            )
+        self.assertTrue(node.DEPRECATED)
+        self.assertEqual(node.RETURN_TYPES, ("OPTIONS",))
+        self.assertIn("image5", optional)
+        self.assertEqual(options["model"], "model.gguf")
+        self.assertEqual(options["image2"], "second-image")
+        self.assertEqual(options["system_prompt_mode"], "append")
+        self.assertEqual(options["temperature"], 0.25)
+        self.assertEqual(options["gpu_device"], "1")
+
+    def test_legacy_options_instructions_compose_with_selected_system_prompt(self):
+        self.node.convert_prompt(
+            1,
+            prompt="hello",
+            engine="llama",
+            clip="connected-clip",
+            legacy_options={"system_prompt": "extra rules", "system_prompt_mode": "append"},
+            clear_vram_on_run=False,
+        )
+        self.assertEqual(
+            self.node._generate_via_clip.call_args.kwargs["system_prompt"],
+            "system\n\nextra rules",
+        )
+
+    def test_legacy_ollama_setting_fails_explicitly(self):
+        legacy = importlib.import_module(f"{PACKAGE}.nodes.prompt_generator_v1").PromptGeneratorV1
+        with self.assertRaisesRegex(RuntimeError, "Ollama backend is no longer available"):
+            legacy().convert_prompt(seed=1, options={"llm_backend": "ollama"})
+
+    def test_connected_legacy_clip_uses_clip_path_without_llama_vram_cleanup(self):
+        self.node.cleanup_vram_before_run = mock.Mock()
+        result = self.node.convert_prompt(
+            1,
+            prompt="hello",
+            engine="llama",
+            clip="connected-clip",
+            clear_vram_on_run=True,
+        )
+        self.assertEqual(result, ("result", ""))
+        self.node.cleanup_vram_before_run.assert_not_called()
+        self.node._generate_via_clip.assert_called_once()
+        self.assertEqual(self.node._generate_via_clip.call_args.kwargs["clip"], "connected-clip")
 
     def test_rejects_image_input_above_limit(self):
         with self.assertRaisesRegex(ValueError, "at most 10 image inputs"):
@@ -108,6 +180,54 @@ class GeneratorOptionsTests(unittest.TestCase):
         self.assertEqual(len(call["images"]), 1)
         self.assertEqual(call["system_prompt"], "system")
         self.assertEqual(call["options"]["temperature"], 0.7)
+
+    def test_prompt_inputs_override_local_values_only_when_enabled(self):
+        self.node.convert_prompt(
+            1,
+            system_prompt="Image / Test",
+            prompt="local user prompt",
+            engine="native",
+            use_system_input=True,
+            input_system="external system prompt",
+            use_user_input=True,
+            input_user="external user prompt",
+            clear_vram_on_run=False,
+        )
+        call = self.node._generate_via_clip.call_args.kwargs
+        self.assertEqual(call["system_prompt"], "external system prompt")
+        self.assertEqual(call["user_content"], "external user prompt")
+        self.assertEqual(call["prompt"], "external user prompt")
+
+        self.node._generate_via_clip.reset_mock()
+        self.node.convert_prompt(
+            1,
+            system_prompt="Image / Test",
+            prompt="local user prompt",
+            engine="native",
+            input_system="ignored system prompt",
+            input_user="ignored user prompt",
+            clear_vram_on_run=False,
+        )
+        call = self.node._generate_via_clip.call_args.kwargs
+        self.assertEqual(call["system_prompt"], "system")
+        self.assertEqual(call["user_content"], "local user prompt")
+
+        # A toggle left on with nothing connected falls back to the local values.
+        self.node._generate_via_clip.reset_mock()
+        self.node.convert_prompt(
+            1,
+            system_prompt="Image / Test",
+            prompt="local user prompt",
+            engine="native",
+            use_system_input=True,
+            use_user_input=True,
+            input_system=None,
+            input_user=None,
+            clear_vram_on_run=False,
+        )
+        call = self.node._generate_via_clip.call_args.kwargs
+        self.assertEqual(call["system_prompt"], "system")
+        self.assertEqual(call["user_content"], "local user prompt")
 
     def test_llama_receives_sampling_context_and_gpu(self):
         module = self.module

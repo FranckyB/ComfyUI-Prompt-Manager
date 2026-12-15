@@ -1384,8 +1384,13 @@ class PromptGenerator:
                     "placeholder": "Enter prompt...",
                     "tooltip": "Text prompt (optional when an image is connected; combined with the image when both are given)"
                 }),
-                "images": ("IMAGE", {
-                    "tooltip": "Legacy image input."
+                "use_system_input": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Use the connected system-prompt text instead of the selected system prompt."
+                }),
+                "use_user_input": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Use the connected user-prompt text instead of the text area."
                 }),
                 "format_as_json": ("BOOLEAN", {
                     "default": False,
@@ -1425,7 +1430,6 @@ class PromptGenerator:
                 "max_length": ("INT", {"default": 4096, "min": 1, "max": 32768, "step": 1, "tooltip": "Native maximum generated tokens."}),
                 "gpu_device": ("STRING", {"default": "", "tooltip": "Llama GPU index; leave empty to use the preference or system default."}),
                 "show_everything_in_console": ("BOOLEAN", {"default": False, "tooltip": "Print prompts, thinking, model response, and startup diagnostics to the console."}),
-                **{f"image_{i}": ("IMAGE", {"tooltip": "An image or a batch of images."}) for i in range(1, 11)},
             },
         }
 
@@ -1949,10 +1953,18 @@ class PromptGenerator:
         """Aggressive pre-run VRAM cleanup before generation starts."""
         PromptGenerator.flush_vram(unload_models=True)
 
-    def convert_prompt(self, seed: int, system_prompt="Image / Enhance Prompt", prompt="", images=None, format_as_json=False, enable_thinking=True, stop_server_after=True, clear_vram_on_run=True, model="(use default)", engine="llama", text_encoder="", **kwargs) -> str:
+    def convert_prompt(
+        self, seed: int, system_prompt="Image / Enhance Prompt", prompt="", images=None,
+        format_as_json=False, enable_thinking=True, stop_server_after=True, clear_vram_on_run=True,
+        model="(use default)", engine="llama", text_encoder="", use_system_input=False,
+        use_user_input=False, input_system="", input_user="", **kwargs
+    ) -> str:
         """Convert prompt with a native text encoder, or a llama.cpp server."""
         global _current_model, _session_thinking_context
         native = engine == "native"
+        connected_clip = kwargs.get("clip")
+        if use_user_input and isinstance(input_user, str):
+            prompt = input_user
         if any(re.fullmatch(r"image_[1-9]\d*", name) and int(name[6:]) > 10 for name in kwargs):
             raise ValueError("Prompt Generator supports at most 10 image inputs.")
 
@@ -1970,11 +1982,11 @@ class PromptGenerator:
         print_pg_header()  # Print header for this execution
 
         if clear_vram_on_run:
-            if not native:
+            if not native and connected_clip is None:
                 self.cleanup_vram_before_run()
             else:
                 # ComfyUI's model management makes room for its own text encoder.
-                print_pg("VRAM          :", "VRAM flush Skipped for native text encoder generation.")
+                print_pg("VRAM          :", "VRAM flush Skipped for connected text encoder generation.")
 
         show_everything_in_console = bool(options and options.get("show_everything_in_console", False))
         use_model_default_sampling = options.get("use_model_default_sampling", True)
@@ -2005,7 +2017,22 @@ class PromptGenerator:
 
         print_pg("System prompt :", prompt_label)
 
-        system_prompt = selected["prompt"]
+        system_prompt = (
+            input_system
+            if use_system_input and isinstance(input_system, str)
+            else selected["prompt"]
+        )
+        legacy_options = kwargs.get("legacy_options")
+        if isinstance(legacy_options, dict):
+            override_prompt = str(legacy_options.get("override_system_prompt_text", "") or "").strip()
+            if override_prompt:
+                system_prompt = override_prompt
+            custom_prompt = str(legacy_options.get("system_prompt", "") or "").strip()
+            if custom_prompt:
+                if legacy_options.get("system_prompt_mode", "replace") == "append":
+                    system_prompt = f"{system_prompt}\n\n{custom_prompt}"
+                else:
+                    system_prompt = custom_prompt
 
         # Add JSON formatting instructions only when `format_as_json` is True.
         # The instruction file is chosen from the selected prompt's category.
@@ -2017,6 +2044,21 @@ class PromptGenerator:
         # so any image-analysis or enhancement instruction belongs in the chosen
         # system prompt rather than being appended here.
         user_content = prompt
+
+        # === Connected text-encoder generation path ===
+        if connected_clip is not None:
+            return self._generate_via_clip(
+                clip=connected_clip,
+                system_prompt=system_prompt,
+                user_content=user_content,
+                images=pictures,
+                seed=seed,
+                enable_thinking=enable_thinking,
+                options=options,
+                show_everything_in_console=show_everything_in_console,
+                clear_vram_on_run=clear_vram_on_run,
+                prompt=prompt,
+            )
 
         # === Native text-encoder generation path ===
         # ComfyUI runs the text encoder itself; llama.cpp is not started.
