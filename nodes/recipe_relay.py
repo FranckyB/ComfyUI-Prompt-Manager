@@ -6,6 +6,7 @@ Models (MODEL/CLIP/VAE) are passed through only and cached on the selected model
 Use RecipeModelLoader for loading from authored model names.
 """
 import json
+import logging
 import os
 import folder_paths
 import nodes
@@ -76,6 +77,20 @@ def _get_live_ksampler_combo_types():
 
 def _get_live_loader_combo_types():
     """Mirror active loader combo socket types so Relay connects to core load nodes."""
+    def _filenames(folder):
+        while True:
+            try:
+                return folder_paths.get_filename_list(folder)
+            except FileNotFoundError as exc:
+                cached = folder_paths.filename_list_cache.get(folder)
+                if not cached or exc.filename not in cached[1] or os.path.exists(exc.filename):
+                    raise
+                logging.warning(
+                    "Recipe Relay: refreshing %s model cache after directory disappeared: %s",
+                    folder, exc.filename,
+                )
+                folder_paths.filename_list_cache.pop(folder, None)
+
     def _from_node(node_names, key, fallback):
         for node_name in node_names:
             try:
@@ -93,22 +108,22 @@ def _get_live_loader_combo_types():
     ckpt_enum = _from_node(
         ["CheckpointLoaderSimple", "CheckpointLoader"],
         "ckpt_name",
-        folder_paths.get_filename_list("checkpoints"),
+        _filenames("checkpoints"),
     )
     unet_enum = _from_node(
         ["UNETLoader", "UnetLoader", "DiffusionModelLoader"],
         "unet_name",
-        folder_paths.get_filename_list("diffusion_models"),
+        _filenames("diffusion_models"),
     )
     vae_enum = _from_node(
         ["VAELoader"],
         "vae_name",
-        folder_paths.get_filename_list("vae"),
+        _filenames("vae"),
     )
     clip_enum = _from_node(
         ["CLIPLoader"],
         "clip_name",
-        folder_paths.get_filename_list("text_encoders"),
+        _filenames("text_encoders"),
     )
     return ckpt_enum, unet_enum, vae_enum, clip_enum
 
