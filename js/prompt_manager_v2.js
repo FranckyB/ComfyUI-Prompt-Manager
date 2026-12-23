@@ -277,7 +277,16 @@ async function checkAvailability(node) {
 
 // ---------------------------------------------------------------- selection
 
-const isLinked = (node, name) => node.inputs?.find((input) => input.name === name)?.link != null;
+function isLinked(node, name) {
+    const slot = node.inputs?.findIndex((input) => input.name === name) ?? -1;
+    if (slot < 0) return false;
+    try {
+        if (node.graph && typeof node.isInputConnected === "function") return node.isInputConnected(slot);
+    } catch {
+        // The slot's own link is enough when the graph check is unavailable.
+    }
+    return node.inputs[slot].link != null;
+}
 
 function isDirty(node) {
     const entry = entryOf(node);
@@ -474,7 +483,13 @@ function promptBar(node) {
 // Prompt input's switch and LoRA input's choice share one line.
 function inputsControl(node, card) {
     const field = el("div", "fbui-field");
-    const prompt = toggleSwitch({ title: "Use the connected prompt instead of the saved one", onPick: (value) => card.setWidget("use_prompt_input", value) });
+    const prompt = toggleSwitch({
+        title: "Use the connected prompt instead of the saved one",
+        onPick: (value) => {
+            if (!isLinked(node, "prompt")) return;
+            card.setWidget("use_prompt_input", value);
+        },
+    });
     const modes = comboValues(findWidget(node, "lora_mode"));
     const lora = segmented(modes.map((value) => ({ value, label: MODE_LABELS[value] ?? value, title: MODE_TITLES[value] })), { onPick: (value) => card.setWidget("lora_mode", value) });
     lora.root.style.flex = "1 1 0";
@@ -485,6 +500,13 @@ function inputsControl(node, card) {
     return {
         element: field,
         sync(values) {
+            const linked = isLinked(node, "prompt");
+            prompt.root.disabled = !linked;
+            prompt.root.title = linked
+                ? "Use the connected prompt instead of the saved one"
+                : values.use_prompt_input
+                    ? "No prompt is connected. The next run turns this off and uses the prompt below."
+                    : "Connect a prompt to enable this";
             prompt.set(values.use_prompt_input);
             lora.set(values.lora_mode);
         },
@@ -721,8 +743,11 @@ function setupNode(node) {
         node.properties[RUN_PROPERTY] = pm.run;
         // The connected prompt becomes the node's text, so it stays to reuse
         // or edit once Prompt input is off. Only while it is on: a replayed
-        // result never overwrites text typed since.
-        if (findWidget(node, "use_prompt_input")?.value === true && typeof panels.prompt_input === "string" && panels.prompt_input) pm.card.setWidget("text", panels.prompt_input);
+        // result never overwrites text typed since. A toggle left on after the
+        // link was removed is turned off here, and the prompt on the node stays.
+        const wantsInput = findWidget(node, "use_prompt_input")?.value === true;
+        if (wantsInput && panels.release_prompt_input && !isLinked(node, "prompt")) pm.card.setWidget("use_prompt_input", false);
+        else if (wantsInput && typeof panels.prompt_input === "string" && panels.prompt_input) pm.card.setWidget("text", panels.prompt_input);
         relayout(node);
     });
     chainCallback(node, "onConfigure", () => {

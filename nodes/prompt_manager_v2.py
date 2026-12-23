@@ -129,6 +129,23 @@ def _trigger_rows(saved_words, connected_words, overrides):
     return rows
 
 
+def _prompt_input_linked(unique_id, api_prompt):
+    """Whether the queued graph still links this node's prompt input.
+
+    None when the node is not in that graph, so a link that cannot be seen is still requested.
+    """
+    if not isinstance(api_prompt, dict) or unique_id is None:
+        return None
+    node = api_prompt.get(str(unique_id))
+    if node is None:
+        node = api_prompt.get(unique_id)
+    inputs = node.get("inputs") if isinstance(node, dict) else None
+    if not isinstance(inputs, dict):
+        return None
+    link = inputs.get("prompt")
+    return isinstance(link, (list, tuple)) and len(link) == 2
+
+
 def _with_trigger_words(prompt, words):
     """Trigger words before the prompt, the block ending in punctuation."""
     block = ", ".join(words).strip()
@@ -192,8 +209,13 @@ class PromptManagerV2:
         # The prompt's saved LoRAs and trigger words can change in the library without any input changing.
         return json.dumps(_saved_entry(category, name), sort_keys=True, default=str)
 
-    def check_lazy_status(self, use_prompt_input, prompt=None, **kwargs):
-        return ["prompt"] if use_prompt_input else []
+    def check_lazy_status(self, use_prompt_input, prompt=None, unique_id=None, api_prompt=None, **kwargs):
+        # A lazy input that is not linked raises when it is requested. The toggle can still be on
+        # after the link is removed; that run uses the prompt already on the node.
+        if not use_prompt_input:
+            return []
+        linked = _prompt_input_linked(unique_id, api_prompt)
+        return ["prompt"] if linked is not False else []
 
     def get_prompt(self, category, name, use_prompt_input, lora_mode, text, prompt=None, lora_stacks=None, manager_data=None,
                    trigger_words=None, state="{}", unique_id=None, extra_pnginfo=None, api_prompt=None):
@@ -204,7 +226,11 @@ class PromptManagerV2:
                   else ensure_v2_recipe_data(stored_recipe, source="PromptManager") if isinstance(stored_recipe, dict) else None)
         fields = derive_prompt_fields(recipe)
 
-        # The prompt input when it is on and has text, else the typed text, else the recipe's prompt.
+        # The connected prompt when that input is on and has text. Nothing connected means the toggle
+        # was left on: use the prompt already on the node, and tell the UI to turn the toggle off.
+        released_prompt_input = bool(use_prompt_input) and not isinstance(prompt, str)
+        if released_prompt_input:
+            use_prompt_input = False
         if use_prompt_input and prompt:
             output_text = prompt
         else:
@@ -253,5 +279,6 @@ class PromptManagerV2:
 
         # The panels' rows for the frontend (onExecuted), for the prompt they were made for; removed rows included,
         # so undoing a removal needs no new run.
-        panels = {"category": category, "name": name, "lora_mode": lora_mode, "loras": shown, "trigger_words": shown_words, "prompt_input": prompt if use_prompt_input else None}
+        panels = {"category": category, "name": name, "lora_mode": lora_mode, "loras": shown, "trigger_words": shown_words,
+                  "prompt_input": prompt if use_prompt_input else None, "release_prompt_input": released_prompt_input}
         return {"ui": {"prompt_manager": [panels]}, "result": (final_output, lora_output, recipe_out)}
