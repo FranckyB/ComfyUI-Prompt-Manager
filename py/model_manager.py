@@ -1,6 +1,7 @@
 """
 Utility functions for managing llama.cpp models
 """
+import json
 import os
 import re
 import folder_paths
@@ -8,8 +9,6 @@ import server
 from huggingface_hub import HfApi
 from tqdm.auto import tqdm
 import requests
-from .ollama_wrapper import discover_ollama_models
-
 # Add preference cache and API endpoints for preferences
 _preferences_cache = {
     "preferred_model": "",
@@ -18,10 +17,8 @@ _preferences_cache = {
     "custom_llama_model_path": "",
     "close_llama_on_exit": True,
     "custom_llama_port": 8080,
-    "llm_backend": "llama.cpp",        # "llama.cpp" or "ollama"
-    "ollama_url": "http://127.0.0.1:11434",
-    "ollama_keep_alive": "5m",           # How long Ollama keeps model loaded after request
     "llama_gpu_device": "",              # GPU device index for llama.cpp (e.g. "0", "1")
+    "preferred_native_model": "",        # Native engine's model for "(use default)"
 }
 
 # Predefined models - use real filenames as keys
@@ -66,10 +63,8 @@ async def save_preference(request):
                        "custom_llama_model_path",
                        "close_llama_on_exit",
                        "custom_llama_port",
-                       "llm_backend",
-                       "ollama_url",
-                       "ollama_keep_alive",
-                       "llama_gpu_device"]:
+                       "llama_gpu_device",
+                       "preferred_native_model"]:
             return server.web.json_response({"success": False, "error": "Invalid preference key"})
 
         # Update in-memory cache
@@ -81,39 +76,75 @@ async def save_preference(request):
         return server.web.json_response({"success": False, "error": str(e)}, status=500)
 
 
-@server.PromptServer.instance.routes.get("/prompt-manager/ollama-models")
-async def list_ollama_models(request):
-    """API endpoint to discover available Ollama models."""
+def _saved_setting(key):
+    """A ComfyUI setting as stored for the default user. The in-memory copy is
+    only filled when the page pushes it, so a restart would otherwise forget it."""
+    path = os.path.join(folder_paths.get_user_directory(), "default", "comfy.settings.json")
     try:
-        models, status = discover_ollama_models(_preferences_cache)
-        return server.web.json_response({"models": models, "status": status})
-    except Exception as e:
-        return server.web.json_response({"models": [], "status": f"Error: {e}"}, status=500)
+        with open(path, encoding="utf-8") as handle:
+            value = json.load(handle).get(key, "")
+    except (OSError, json.JSONDecodeError, TypeError):
+        return ""
+    if isinstance(value, dict):
+        value = value.get("value") or value.get("text") or ""
+    value = str(value or "").strip()
+    if value in ("", "(None)", "Default (auto-select)"):
+        return ""
+    return value
+
+
+def preferred_native_model():
+    """The text encoder '(use default)' stands for."""
+    cached = str(_preferences_cache.get("preferred_native_model", "") or "").strip()
+    if cached and cached not in ("(None)", "Default (auto-select)"):
+        return cached
+    return _saved_setting("PromptManager.PreferredNativeModel")
+
+
+def get_native_models():
+    """Every .safetensors text encoder ComfyUI lists, in folder order."""
+    names = [name for name in folder_paths.get_filename_list("text_encoders")
+             if name.replace("\\", "/").lower().endswith(".safetensors")]
+    return sorted(names, key=lambda name: name.replace("\\", "/").lower())
+
+
+def resolve_native_model(name):
+    """The listed text encoder `name` refers to, whatever slash style it uses."""
+    wanted = str(name or "").replace("\\", "/").strip().lower()
+    if not wanted:
+        return ""
+    models = get_native_models()
+    for candidate in models:
+        if candidate.replace("\\", "/").lower() == wanted:
+            return candidate
+    file_name = wanted.split("/")[-1]
+    matches = [candidate for candidate in models if candidate.replace("\\", "/").lower().split("/")[-1] == file_name]
+    return matches[0] if len(matches) == 1 else ""
+
+
+@server.PromptServer.instance.routes.get("/prompt-manager/native-models")
+async def list_native_models(request):
+    return server.web.json_response({"models": get_native_models()})
 
 
 @server.PromptServer.instance.routes.get("/prompt-manager/available-models")
 async def list_available_models(request):
     """API endpoint to discover preferred-model dropdown options for the active backend."""
     try:
-        backend = str(_preferences_cache.get("llm_backend", "llama.cpp") or "llama.cpp").strip() or "llama.cpp"
         preferred_model = str(_preferences_cache.get("preferred_model", "") or "").strip()
         hide_downloadable_models = _preferences_cache.get("hide_downloadable_models", False) is True
 
-        if backend == "ollama":
-            models, status = discover_ollama_models(_preferences_cache)
-            tooltip = "Select the Ollama model to use. Leave blank to auto-select."
+        models = get_all_models()
+        if hide_downloadable_models:
+            status = "Only locally available models are shown."
+            tooltip = "Select a locally available model. Leave blank to auto-select."
         else:
-            models = get_all_models()
-            if hide_downloadable_models:
-                status = "Only locally available models are shown."
-                tooltip = "Select a locally available model. Leave blank to auto-select."
-            else:
-                status = "Local models are listed first, then built-in HuggingFace download entries."
-                tooltip = "Select a model to use. Leave blank to auto-select."
+            status = "Local models are listed first, then built-in HuggingFace download entries."
+            tooltip = "Select a model to use. Leave blank to auto-select."
 
         return server.web.json_response({
             "models": list(models or []),
-            "backend": backend,
+            "backend": "llama.cpp",
             "preferred_model": preferred_model,
             "hide_downloadable_models": hide_downloadable_models,
             "status": status,
@@ -122,7 +153,7 @@ async def list_available_models(request):
     except Exception as e:
         return server.web.json_response({
             "models": [],
-            "backend": str(_preferences_cache.get("llm_backend", "llama.cpp") or "llama.cpp"),
+            "backend": "llama.cpp",
             "preferred_model": str(_preferences_cache.get("preferred_model", "") or ""),
             "hide_downloadable_models": _preferences_cache.get("hide_downloadable_models", False) is True,
             "status": f"Error: {e}",

@@ -102,6 +102,8 @@ export function buildSavePromptRequestBody(storeKind, payload) {
     if (Object.prototype.hasOwnProperty.call(payload || {}, "thumbnail")) body.thumbnail = payload.thumbnail;
     if (Object.prototype.hasOwnProperty.call(payload || {}, "workflow_data")) body.workflow_data = payload.workflow_data;
     if (Object.prototype.hasOwnProperty.call(payload || {}, "negative_prompt")) body.negative_prompt = payload.negative_prompt;
+    if (Object.prototype.hasOwnProperty.call(payload || {}, "nsfw")) body.nsfw = payload.nsfw;
+    if (Object.prototype.hasOwnProperty.call(payload || {}, "prompt_manager_v2")) body.prompt_manager_v2 = payload.prompt_manager_v2;
     if (Object.prototype.hasOwnProperty.call(payload || {}, "loras_a")) body.loras_a = payload.loras_a;
     if (Object.prototype.hasOwnProperty.call(payload || {}, "loras_b")) body.loras_b = payload.loras_b;
     if (Object.prototype.hasOwnProperty.call(payload || {}, "loras_c")) body.loras_c = payload.loras_c;

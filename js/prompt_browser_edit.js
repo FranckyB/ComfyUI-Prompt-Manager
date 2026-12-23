@@ -1,7 +1,12 @@
-import { saveComposerCategorySettings, saveComposerTypeSettings } from "./prompt_composer_common.js";
+import { normalizeComposerSubjectType, saveComposerCategorySettings, saveComposerTypeSettings } from "./prompt_composer_common.js";
 import { api } from "../../scripts/api.js";
 import { getCategoryPromptEntries, getCategoryPromptEntriesForEndpoint, getCategoryPromptEntryForEndpoint } from "./prompt_store_adapters.js";
 import { mediaFileUrl } from "./path_browser.js";
+import { PM_UI_PALETTE } from "./ui_palette.js";
+import { button as kitButton, ICONS } from "./fbui/controls.js";
+import { RADIUS, T } from "./fbui/theme.js";
+import { resizeImageToThumbnail } from "./prompt_thumbnail_clipboard.js";
+import { fetchSavedImage, getLatestSavedImage } from "./prompt_latest_image.js";
 
 // Placeholder thumbnail. Defined locally (NOT imported from prompt_manager_advanced.js)
 // to break the module cycle:
@@ -33,7 +38,7 @@ function normalizeComposerSubjectKind(value, fallback = "other") {
 }
 
 function defaultComposerSubjectKind(subjectType) {
-    return String(subjectType || "").trim().toLowerCase() === "new_subject" ? "character" : "other";
+    return normalizeComposerSubjectType(subjectType) === "new_subject" ? "character" : "other";
 }
 
 function addPromptTypeChoice(choices, seen, value, label = null) {
@@ -110,10 +115,10 @@ function getPromptTypeMetadata(promptsData, promptType, composerLibrary = null) 
                 promptType: typeStem || normalizedPromptType,
                 typeFile: String(typeFile || `${normalizedKey}.json`).trim(),
                 typeName: String(typeData.name || normalizedPromptType).trim() || normalizedPromptType,
-                subjectType: String(typeData.subject_type || "subject").trim().toLowerCase() || "subject",
+                subjectType: normalizeComposerSubjectType(typeData.subject_type),
                 subjectKind: normalizeComposerSubjectKind(
                     typeData.subject_kind,
-                    defaultComposerSubjectKind(typeData.subject_type || "subject")
+                    defaultComposerSubjectKind(typeData.subject_type)
                 ),
                 promptPrefix: String(typeData.prefix || ""),
                 basePrompt: String(typeData.base_prompt || ""),
@@ -211,10 +216,10 @@ function getComposerCategoryMetadata(composerLibrary, category, promptType = "")
                 promptType: typeStem,
                 typeFile: String(typeFile || "").trim(),
                 typeName: String(typeData.name || typeStem || normalizedCategory).trim() || typeStem || normalizedCategory,
-                subjectType: String(typeData.subject_type || "subject").trim().toLowerCase() || "subject",
+                subjectType: normalizeComposerSubjectType(typeData.subject_type),
                 subjectKind: normalizeComposerSubjectKind(
                     typeData.subject_kind,
-                    defaultComposerSubjectKind(typeData.subject_type || "subject")
+                    defaultComposerSubjectKind(typeData.subject_type)
                 ),
                 typePromptPrefix: String(typeData.prefix || ""),
                 typeBasePrompt: String(typeData.base_prompt || ""),
@@ -241,20 +246,7 @@ function getComposerCategoryMetadata(composerLibrary, category, promptType = "")
     };
 }
 
-const STYLE = {
-    panel: "hsl(216 11% 15%)",
-    panelBorder: "hsl(216 20% 65% / 0.24)",
-    sectionBorder: "hsl(216 20% 65% / 0.20)",
-    inputBg: "hsl(220 15% 10%)",
-    inputBorder: "hsl(218 10% 41%)",
-    buttonBg: "hsl(219 16% 18%)",
-    cardBg: "hsl(219 16% 18%)",
-    textPrimary: "hsl(0 0% 87%)",
-    textMuted: "hsl(0 0% 67%)",
-    accent: "hsl(208 73% 57% / 0.9)",
-    accentBorder: "hsl(208 73% 57% / 0.65)",
-    accentSoft: "hsl(208 73% 57% / 0.16)",
-};
+const STYLE = PM_UI_PALETTE;
 
 let _composerLoraPickerCache = null;
 let _composerLoraPickerPromise = null;
@@ -554,11 +546,7 @@ function showVisualAssetImportPicker({ title, rootPath, loadFolder, emptyMessage
         });
         selectionTools.appendChild(selectToggleBtn);
         const cancelBtn = createButton("Cancel", () => close(null));
-        const createBtn = createButton(createButtonLabel, () => close([...selectedAssets.values()]), {
-            background: "#2b6d3a",
-            borderColor: "#4a9158",
-            color: "#fff",
-        });
+        const createBtn = createButton(createButtonLabel, () => close([...selectedAssets.values()]), { primary: true });
         buttonRow.append(selectionTools, cancelBtn, createBtn);
 
         dialog.append(titleEl, controlsRow, selectionInfo, content, buttonRow);
@@ -784,84 +772,38 @@ function el(tag, styles = {}, text = "") {
     return element;
 }
 
+// The panel's controls are the kit's (js/fbui): text fields, selects and
+// buttons; `styles` adds layout on top.
 function createInput(value, placeholder, styles = {}) {
-    const input = document.createElement("input");
+    const input = el("input", styles);
+    input.className = "fbui-text";
     input.type = "text";
+    input.spellcheck = false;
     input.value = value || "";
     input.placeholder = placeholder || "";
-    input.style.cssText = `
-        width: 100%;
-        padding: 7px 10px;
-        background: ${STYLE.inputBg};
-        border: 1px solid ${STYLE.inputBorder};
-        border-radius: 4px;
-        color: #fff;
-        font-size: 13px;
-        box-sizing: border-box;
-        outline: none;
-    `;
-    Object.assign(input.style, styles);
-    input.addEventListener("focus", () => { input.style.borderColor = STYLE.accent; });
-    input.addEventListener("blur", () => { input.style.borderColor = STYLE.inputBorder; });
     return input;
 }
 
 function createTextarea(value, placeholder, styles = {}) {
-    const textarea = document.createElement("textarea");
+    const textarea = el("textarea", { height: "auto", minHeight: "120px", padding: "8px", resize: "none", lineHeight: "1.45", userSelect: "text", ...styles });
+    textarea.className = "fbui-text";
     textarea.value = value || "";
     textarea.placeholder = placeholder || "";
-    textarea.style.cssText = `
-        width: 100%;
-        min-height: 120px;
-        resize: none;
-        background: ${STYLE.inputBg};
-        border: 1px solid ${STYLE.inputBorder};
-        border-radius: 4px;
-        color: #fff;
-        font-size: 14px;
-        padding: 8px;
-        box-sizing: border-box;
-        outline: none;
-        font-family: inherit;
-    `;
-    Object.assign(textarea.style, styles);
-    textarea.addEventListener("focus", () => { textarea.style.borderColor = STYLE.accent; });
-    textarea.addEventListener("blur", () => { textarea.style.borderColor = STYLE.inputBorder; });
     return textarea;
 }
 
-function createButton(text, onClick, styles = {}) {
-    const button = document.createElement("button");
-    button.textContent = text;
-    button.style.cssText = `
-        background: ${STYLE.buttonBg};
-        border: 1px solid ${STYLE.inputBorder};
-        color: ${STYLE.textPrimary};
-        padding: 6px 12px;
-        border-radius: 4px;
-        cursor: pointer;
-        font-size: 12px;
-        white-space: nowrap;
-    `;
-    Object.assign(button.style, styles);
-    button.addEventListener("click", onClick);
-    return button;
+function createButton(text, onClick, { primary = false, ...styles } = {}) {
+    const control = kitButton(text, { primary, onClick });
+    Object.assign(control.style, styles);
+    return control;
 }
 
 function createSelect(value, options, styles = {}) {
-    const select = document.createElement("select");
-    select.style.cssText = `
-        width: 100%;
-        padding: 7px 10px;
-        background: ${STYLE.inputBg};
-        border: 1px solid ${STYLE.inputBorder};
-        border-radius: 4px;
-        color: #fff;
-        font-size: 13px;
-        box-sizing: border-box;
-        outline: none;
-    `;
-    Object.assign(select.style, styles);
+    // fbui-select uses flex:1 1 0 so it fills a card row and adds no width of
+    // its own. In this column that basis is the height, so the control
+    // collapses to a hairline. Keep a real row instead.
+    const select = el("select", { width: "100%", flex: "0 0 auto", ...styles });
+    select.className = "fbui-select";
     for (const opt of options) {
         const option = document.createElement("option");
         option.value = opt.value;
@@ -869,8 +811,6 @@ function createSelect(value, options, styles = {}) {
         if (opt.value === value) option.selected = true;
         select.appendChild(option);
     }
-    select.addEventListener("focus", () => { select.style.borderColor = STYLE.accent; });
-    select.addEventListener("blur", () => { select.style.borderColor = STYLE.inputBorder; });
     return select;
 }
 
@@ -898,26 +838,13 @@ function replaceSelectOptions(select, options, value) {
 }
 
 function createNumberInput(value, options = {}, styles = {}) {
-    const input = document.createElement("input");
+    const input = el("input", { width: "84px", ...styles });
+    input.className = "fbui-text";
     input.type = "number";
     input.value = String(value ?? "1");
     if (options.min !== undefined && options.min !== null) input.min = String(options.min);
     if (options.max !== undefined && options.max !== null) input.max = String(options.max);
     if (options.step !== undefined && options.step !== null) input.step = String(options.step);
-    input.style.cssText = `
-        width: 84px;
-        padding: 7px 8px;
-        background: ${STYLE.inputBg};
-        border: 1px solid ${STYLE.inputBorder};
-        border-radius: 4px;
-        color: #fff;
-        font-size: 13px;
-        box-sizing: border-box;
-        outline: none;
-    `;
-    Object.assign(input.style, styles);
-    input.addEventListener("focus", () => { input.style.borderColor = STYLE.accent; });
-    input.addEventListener("blur", () => { input.style.borderColor = STYLE.inputBorder; });
     return input;
 }
 
@@ -946,23 +873,8 @@ function createPickerTrigger(placeholder = "(None)", styles = {}) {
     button.type = "button";
     button.value = "";
     button.title = placeholder;
-    button.style.cssText = `
-        width: 100%;
-        min-height: 34px;
-        padding: 7px 10px;
-        background: ${STYLE.inputBg};
-        border: 1px solid ${STYLE.inputBorder};
-        border-radius: 4px;
-        color: #fff;
-        font-size: 13px;
-        box-sizing: border-box;
-        outline: none;
-        cursor: pointer;
-        text-align: left;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    `;
+    button.className = "fbui-text";
+    button.style.cssText = "cursor: pointer; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;";
     Object.assign(button.style, styles);
     button.dataset.placeholder = placeholder;
     button.setSelectedItem = (item) => {
@@ -971,12 +883,10 @@ function createPickerTrigger(placeholder = "(None)", styles = {}) {
         button.value = value;
         button.textContent = value ? label : placeholder;
         button.title = value ? `${label}${item?.pickerMeta ? `\n${item.pickerMeta}` : ""}` : placeholder;
-        button.style.color = value ? "#fff" : STYLE.textMuted;
+        button.style.color = value ? T.ink : T.faint;
     };
     button.getSelectedValue = () => String(button.value || "").trim();
     button.setSelectedItem(null);
-    button.addEventListener("focus", () => { button.style.borderColor = STYLE.accent; });
-    button.addEventListener("blur", () => { button.style.borderColor = STYLE.inputBorder; });
     return button;
 }
 
@@ -1082,7 +992,7 @@ async function fetchAvailableComposerLoras(refresh = false) {
             }
 
             if (!rawPaths.length) {
-                const resp = await fetch("/prompt-manager-advanced/available-loras", { cache: "no-store" });
+                const resp = await api.fetchApi("/prompt-manager-advanced/available-loras", { cache: "no-store" });
                 const data = await resp.json();
                 if (resp.ok && data?.success && Array.isArray(data?.loras)) {
                     rawPaths = [...new Set(data.loras.map((x) => String(x || "").trim()).filter(Boolean))];
@@ -1199,17 +1109,17 @@ function showTextAssetPicker({ title, items, initialValue = "", emptyLabel = "(N
         list.style.cssText = `
             width: 100%;
             min-height: 280px;
-            background: ${STYLE.inputBg};
-            border: 1px solid ${STYLE.inputBorder};
-            border-radius: 4px;
-            color: #fff;
+            background: ${T.card};
+            border: 1px solid ${T.plateEdge};
+            border-radius: ${RADIUS}px;
+            color: ${T.inkSoft};
             padding: 6px;
             box-sizing: border-box;
         `;
         list.multiple = false;
         const buttonRow = el("div", { display: "flex", justifyContent: "flex-end", gap: "8px" });
         const cancelBtn = createButton("Cancel", () => close(null));
-        const selectBtn = createButton("Select", () => close(list.value), { background: "#2b6d3a", borderColor: "#4a9158", color: "#fff" });
+        const selectBtn = createButton("Select", () => close(list.value), { primary: true });
         buttonRow.append(cancelBtn, selectBtn);
         dialog.append(titleEl, filterInput, list, buttonRow);
         overlay.appendChild(dialog);
@@ -1320,6 +1230,9 @@ export function createPromptBrowserEditPanel(options) {
     let currentPromptName = "";
     let pendingThumbnail = null;
     let loadedThumbnail = null;
+    let thumbnailRevision = 0;
+    let thumbnailBusy = 0;
+    let imagePending = false;
     let currentDraftMetadata = {};
     let loadedPromptText = "";
     let loadedImageLora = "";
@@ -1569,13 +1482,13 @@ export function createPromptBrowserEditPanel(options) {
     }, "");
     groupBody.appendChild(groupNameValue);
 
-    const groupSubjectTypeInfoText = "Controls how prompts from this group behave in subject building.\nNew Subject starts a fresh subject block.\nNon Subject applies styling or modifiers without creating a subject.\nSubject adds details to the current subject.";
+    const groupSubjectTypeInfoText = "Controls how prompts from this group are composed.\nSubjects starts a fresh subject block.\nDetails adds to the current subject.\nModifiers applies styling without creating a subject.";
     const groupSubjectTypeLabelRow = el("div", {
         display: "flex",
         alignItems: "center",
         gap: "6px",
     });
-    const groupSubjectTypeLabel = el("label", { color: STYLE.textMuted, fontSize: "12px" }, "Subject Type");
+    const groupSubjectTypeLabel = el("label", { color: STYLE.textMuted, fontSize: "12px" }, "Type");
     groupSubjectTypeLabel.title = groupSubjectTypeInfoText;
     const groupSubjectTypeHint = el("span", {
         color: STYLE.textMuted,
@@ -1587,9 +1500,9 @@ export function createPromptBrowserEditPanel(options) {
     groupBody.appendChild(groupSubjectTypeLabelRow);
 
     const groupSubjectTypeSelect = createSelect("subject", [
-        { value: "new_subject", label: "New Subject" },
-        { value: "non_subject", label: "Non Subject" },
-        { value: "subject", label: "Subject" },
+        { value: "new_subject", label: "Subjects" },
+        { value: "subject", label: "Details" },
+        { value: "non_subject", label: "Modifiers" },
     ]);
     groupSubjectTypeSelect.addEventListener("change", () => _onChange());
     groupBody.appendChild(groupSubjectTypeSelect);
@@ -1599,13 +1512,13 @@ export function createPromptBrowserEditPanel(options) {
         flexDirection: "column",
         gap: "4px",
     });
-    const groupSubjectKindInfoText = "Only used for New Subject groups. Character and Animal each get their own First/Second numbering. Environment stays separate from character numbering.";
+    const groupSubjectKindInfoText = "Only used when Type is Subjects. Character and Animal each get their own First/Second numbering. Environment stays separate from character numbering.";
     const groupSubjectKindLabelRow = el("div", {
         display: "flex",
         alignItems: "center",
         gap: "6px",
     });
-    const groupSubjectKindLabel = el("label", { color: STYLE.textMuted, fontSize: "12px" }, "New Subject Kind");
+    const groupSubjectKindLabel = el("label", { color: STYLE.textMuted, fontSize: "12px" }, "Subject Kind");
     groupSubjectKindLabel.title = groupSubjectKindInfoText;
     const groupSubjectKindHint = el("span", {
         color: STYLE.textMuted,
@@ -1620,12 +1533,12 @@ export function createPromptBrowserEditPanel(options) {
     groupBody.appendChild(groupSubjectKindWrap);
 
     function syncGroupSubjectKindVisibility() {
-        const isNewSubject = String(groupSubjectTypeSelect.value || "subject").trim().toLowerCase() === "new_subject";
+        const isNewSubject = normalizeComposerSubjectType(groupSubjectTypeSelect.value) === "new_subject";
         groupSubjectKindWrap.style.display = isNewSubject ? "flex" : "none";
     }
 
     groupSubjectTypeSelect.addEventListener("change", () => {
-        if (String(groupSubjectTypeSelect.value || "subject").trim().toLowerCase() === "new_subject") {
+        if (normalizeComposerSubjectType(groupSubjectTypeSelect.value) === "new_subject") {
             groupSubjectKindSelect.value = normalizeComposerSubjectKind(
                 groupSubjectKindSelect.value,
                 defaultComposerSubjectKind(groupSubjectTypeSelect.value)
@@ -1697,7 +1610,7 @@ export function createPromptBrowserEditPanel(options) {
             "Save Prompt Group Settings",
             `Save prompt group settings for "${groupMeta.typeName || promptType}"?`,
             "Save",
-            "#2b6d3a"
+            { danger: false }
         );
         if (!confirmed) return;
 
@@ -1730,7 +1643,7 @@ export function createPromptBrowserEditPanel(options) {
         } else {
             await _showInfo("Save Failed", result?.error || "Failed to save prompt group settings.");
         }
-    }, { background: "#2b6d3a", borderColor: "#4a9158", color: "#fff" });
+    }, { primary: true });
     groupBody.appendChild(saveGroupSettingsBtn);
 
     const categoryBasePromptInfoText = "Thumbnail prompt for this category.\nIf empty, the prompt group thumbnail prompt is used.";
@@ -1802,7 +1715,6 @@ export function createPromptBrowserEditPanel(options) {
                 "Update Category Settings",
                 `Category settings for "${categoryLabel}" already exist. Update them?`,
                 "Update",
-                "#c44"
             );
             if (!confirmed) return;
         }
@@ -1835,11 +1747,12 @@ export function createPromptBrowserEditPanel(options) {
         } else {
             await _showInfo("Save Failed", result?.error || "Failed to save category settings.");
         }
-    }, { background: "#2b6d3a", borderColor: "#4a9158", color: "#fff" });
+    }, { primary: true });
     settingsBody.appendChild(saveSettingsBtn);
 
     // Prompt editor section
     const promptNameInput = createInput("", "Prompt name");
+    promptNameInput.classList.add("entry");
     promptBody.appendChild(promptNameInput);
     promptNameInput.addEventListener("input", () => {
         const nextName = String(promptNameInput.value || "").trim();
@@ -2091,19 +2004,61 @@ export function createPromptBrowserEditPanel(options) {
         refModTrigger.setSelectedItem(findPickerItemByValue(refmods, currentRefModValue));
     }
 
+    if (isPromptManagerSaveMode && options?.saveDraftHint) {
+        promptBody.appendChild(el("div", { color: STYLE.textMuted, fontSize: "12px", marginBottom: "8px" }, options.saveDraftHint));
+    }
+
     const editorButtonRow = el("div", {
         display: "flex",
         gap: "8px",
         justifyContent: "flex-end",
     });
 
+    const latestImageBtn = kitButton("", { icon: ICONS.load, title: "Use latest saved image from Save Image+", onClick: async () => {
+        const image = getLatestSavedImage();
+        if (!image) {
+            await _showInfo("No Saved Image", "No Save Image+ output has been received in this browser session. Run a workflow with saving enabled first.");
+            return;
+        }
+        const revision = thumbnailRevision;
+        const category = currentCategory;
+        const promptName = currentPromptName;
+        const pending = pendingThumbnail;
+        imagePending = true;
+        latestImageBtn.disabled = true;
+        try {
+            const file = await fetchSavedImage(image);
+            const thumbnail = await resizeImageToThumbnail(file, 200);
+            if (!latestImageBtn.isConnected) return;
+            if (revision !== thumbnailRevision || category !== currentCategory || promptName !== currentPromptName || pending !== pendingThumbnail) {
+                await _showInfo("Thumbnail Not Applied", "The prompt or thumbnail changed while loading the image. Try again if needed.");
+                return;
+            }
+            pendingThumbnail = thumbnail;
+            thumbnailRevision++;
+            updateThumbnailDisplay(thumbnail);
+            updatePromptManagerSaveSummary();
+            _onChange();
+        } catch (error) {
+            console.error("[PromptBrowserEdit] Could not load latest image:", error);
+            if (latestImageBtn.isConnected) {
+                await _showInfo("Latest Image Failed", `Could not load the saved image. ${String(error?.message || error)}`);
+            }
+        } finally {
+            imagePending = false;
+            latestImageBtn.disabled = thumbnailBusy > 0;
+        }
+    } });
+    latestImageBtn.setAttribute("aria-label", "Use latest saved image from Save Image+");
+    Object.assign(latestImageBtn.style, { position: "absolute", top: "8px", left: "8px" });
+
     const saveNewBtn = createButton("Save New", async () => {
         await doSavePrompt(false);
-    }, { background: "#313843", borderColor: "#5f6773", color: STYLE.textPrimary });
+    }, {});
 
     const saveBtn = createButton("Save", async () => {
         await doPrimaryPromptAction(false);
-    }, { background: "#2b6d3a", borderColor: "#4a9158", color: "#fff" });
+    }, { primary: true });
     saveNewBtn.style.display = "none";
     editorButtonRow.appendChild(saveNewBtn);
     editorButtonRow.appendChild(saveBtn);
@@ -2145,7 +2100,7 @@ export function createPromptBrowserEditPanel(options) {
             thumbnail: pendingThumbnail || loadedThumbnail,
         };
         if (isPromptManagerSource) {
-            for (const key of ["loras_a", "loras_b", "loras_c", "loras_d", "trigger_words", "workflow_data", "nsfw"]) {
+            for (const key of ["loras_a", "loras_b", "loras_c", "loras_d", "trigger_words", "workflow_data", "negative_prompt", "nsfw"]) {
                 if (Object.prototype.hasOwnProperty.call(currentDraftMetadata, key)) {
                     payload[key] = currentDraftMetadata[key];
                 }
@@ -2201,20 +2156,28 @@ export function createPromptBrowserEditPanel(options) {
     }
 
     async function saveCurrentPromptPayload(savePayload, options = {}) {
-        const result = await _savePrompt(savePayload);
-        if (result?.success) {
-            return await applyPromptSaveResult(result, savePayload.category, savePayload.name);
+        thumbnailRevision++;
+        thumbnailBusy++;
+        latestImageBtn.disabled = true;
+        try {
+            const result = await _savePrompt(savePayload);
+            if (result?.success) {
+                return await applyPromptSaveResult(result, savePayload.category, savePayload.name);
+            }
+            if (options.showFailure !== false) {
+                await _showInfo(options.failureTitle || "Save Failed", result?.error || options.failureMessage || "Failed to save prompt.");
+            }
+            return result || { success: false };
+        } finally {
+            thumbnailBusy--;
+            latestImageBtn.disabled = thumbnailBusy > 0 || imagePending;
         }
-        if (options.showFailure !== false) {
-            await _showInfo(options.failureTitle || "Save Failed", result?.error || options.failureMessage || "Failed to save prompt.");
-        }
-        return result || { success: false };
     }
 
     function updateEditorActionButtons() {
         const editingExisting = isEditingExistingPrompt();
         const nameChanged = hasPromptNameChanged();
-        saveBtn.textContent = editingExisting ? (nameChanged ? "Rename" : "Update") : "Save";
+        saveBtn.textContent = editingExisting ? (nameChanged ? "Rename" : "Update") : (options?.saveButtonText || "Save");
         saveNewBtn.style.display = editingExisting && nameChanged ? "inline-flex" : "none";
     }
 
@@ -2256,7 +2219,7 @@ export function createPromptBrowserEditPanel(options) {
                 ? `Update prompt "${originalName}" in category "${categoryLabel}"?`
                 : `Update prompt "${originalName}" and rename it to "${nextName}" in category "${categoryLabel}"?`,
             "Update",
-            "#2b6d3a"
+            { danger: false }
         );
         if (!confirmed) return { success: false };
 
@@ -2296,7 +2259,7 @@ export function createPromptBrowserEditPanel(options) {
         border-radius: 4px;
         display: block;
     `;
-    thumbnailWrap.appendChild(thumbnailImg);
+    thumbnailWrap.append(thumbnailImg, latestImageBtn);
 
     promptBody.appendChild(thumbnailWrap);
 
@@ -2359,6 +2322,9 @@ export function createPromptBrowserEditPanel(options) {
 
         generateBtn.disabled = true;
         generateBtn.textContent = "Generating...";
+        thumbnailRevision++;
+        thumbnailBusy++;
+        latestImageBtn.disabled = true;
         try {
             const draftPromptData = {
                 prompt: text,
@@ -2385,11 +2351,14 @@ export function createPromptBrowserEditPanel(options) {
             console.error("[PromptBrowserEdit] Thumbnail generation failed:", err);
             await _showInfo("Generation Failed", String(err?.message || err));
         } finally {
+            thumbnailBusy--;
+            latestImageBtn.disabled = thumbnailBusy > 0 || imagePending;
             generateBtn.disabled = false;
             generateBtn.textContent = "Generate Thumbnail";
         }
     });
-    generateBtn.style.flex = "1";
+    // Shrinks with a narrow browser, its label cut short, so the row never scrolls sideways.
+    Object.assign(generateBtn.style, { flex: "1", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis" });
     generateBtn.style.height = thumbnailControlHeight;
     generateBtn.style.minHeight = thumbnailControlHeight;
     const refreshThumbnailModelButton = () => {
@@ -2454,7 +2423,6 @@ export function createPromptBrowserEditPanel(options) {
                     "Overwrite Prompt",
                     `Prompt "${name}" already exists in category "${categoryLabel}". Replace it?`,
                     "Replace",
-                    "#c44"
                 );
             }
             if (!overwrite) return { success: false };
@@ -2476,13 +2444,13 @@ export function createPromptBrowserEditPanel(options) {
     function hasUnsavedChanges() {
         const currentName = String(promptNameInput.value || "").trim();
         const currentText = String(promptTextArea.value || "").trim();
-        const currentGroupSubjectType = String(groupSubjectTypeSelect.value || "subject").trim().toLowerCase() || "subject";
+        const currentGroupSubjectType = normalizeComposerSubjectType(groupSubjectTypeSelect.value);
         const currentGroupSubjectKind = normalizeComposerSubjectKind(
             groupSubjectKindSelect.value,
             defaultComposerSubjectKind(currentGroupSubjectType)
         );
         const currentUsesSubjectKind = currentGroupSubjectType === "new_subject";
-        const loadedUsesSubjectKind = String(loadedGroupSubjectType || "subject").trim().toLowerCase() === "new_subject";
+        const loadedUsesSubjectKind = normalizeComposerSubjectType(loadedGroupSubjectType) === "new_subject";
         const currentGroupPromptPrefix = String(groupPrefixInput.value || "").trim();
         const currentGroupBasePrompt = String(groupBasePromptInput.value || "").trim();
         const currentCategoryBasePrompt = String(categoryBasePromptInput.value || "").trim();
@@ -2539,7 +2507,6 @@ export function createPromptBrowserEditPanel(options) {
             "Unsaved Changes",
             "You have unsaved changes. Discard them?",
             "Discard",
-            "#c44"
         );
         return confirmed;
     }
@@ -2548,6 +2515,7 @@ export function createPromptBrowserEditPanel(options) {
         const canProceed = await confirmDiscardChanges();
         if (!canProceed) return false;
 
+        thumbnailRevision++;
         currentCategory = category || "";
         currentPromptName = promptName || "";
         promptNameInput.value = currentPromptName;
@@ -2611,6 +2579,7 @@ export function createPromptBrowserEditPanel(options) {
         const canProceed = await confirmDiscardChanges();
         if (!canProceed) return false;
 
+        thumbnailRevision++;
         currentCategory = String(options?.category || draft?.category || currentCategory || "").trim();
         currentPromptName = "";
         currentDraftMetadata = { ...(draft && typeof draft === "object" ? draft : {}) };
@@ -2668,15 +2637,15 @@ export function createPromptBrowserEditPanel(options) {
         }
         const typeMeta = getPromptTypeMetadata(node?.prompts, selectedPromptType || loadedGroupPromptType || "", node?.composerPromptLibrary);
         groupNameValue.textContent = String(typeMeta.typeName || typeMeta.promptType || "").trim() || "No prompt group selected";
-        groupSubjectTypeSelect.value = String(typeMeta.subjectType || "subject").trim().toLowerCase() || "subject";
+        groupSubjectTypeSelect.value = normalizeComposerSubjectType(typeMeta.subjectType);
         groupSubjectKindSelect.value = normalizeComposerSubjectKind(
             typeMeta.subjectKind,
-            defaultComposerSubjectKind(typeMeta.subjectType || "subject")
+            defaultComposerSubjectKind(typeMeta.subjectType)
         );
         groupPrefixInput.value = String(typeMeta.promptPrefix || "");
         groupBasePromptInput.value = String(typeMeta.basePrompt || "");
         loadedGroupPromptType = String(typeMeta.promptType || "").trim();
-        loadedGroupSubjectType = String(typeMeta.subjectType || "subject").trim().toLowerCase() || "subject";
+        loadedGroupSubjectType = normalizeComposerSubjectType(typeMeta.subjectType);
         loadedGroupSubjectKind = normalizeComposerSubjectKind(
             typeMeta.subjectKind,
             defaultComposerSubjectKind(typeMeta.subjectType || "subject")
@@ -2747,6 +2716,7 @@ export function createPromptBrowserEditPanel(options) {
         const skipConfirm = options?.skipConfirm === true;
         const canProceed = skipConfirm ? true : await confirmDiscardChanges();
         if (!canProceed) return false;
+        thumbnailRevision++;
         promptNameInput.value = "";
         promptTextArea.value = "";
         currentDraftMetadata = {};
@@ -2917,7 +2887,7 @@ export function createPromptBrowserEditPanel(options) {
                 "Prompts Created",
                 `${created} prompt(s) created in "${category}".${failed ? ` ${failed} failed.` : ""}${invalid ? ` ${invalid} line(s) were skipped because they were not in the format \"Title - Prompt text\".` : ""}`
             );
-        }, { background: "#2b6d3a", borderColor: "#4a9158", color: "#fff" });
+        }, { primary: true });
 
         buttonRow.appendChild(cancelBtn);
         buttonRow.appendChild(createBtn);

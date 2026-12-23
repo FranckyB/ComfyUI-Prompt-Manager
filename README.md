@@ -1,22 +1,31 @@
 # ComfyUI Prompt Manager
 ## A comprehensive prompt and recipe toolkit for [ComfyUI](https://github.com/comfyanonymous/ComfyUI)
 
-ComfyUI Prompt Manager is a prompt toolkit for ComfyUI. It helps you manage, save, and reuse prompts along with their LoRAs and trigger words. It can generate prompts using a local LLM through llama.cpp or Ollama, or generate them directly with ComfyUI’s own CLIP/text encoders. It also extracts metadata from images, videos, and JSON files, so you can turn them into reusable prompts — and the **Prompts** sidebar and save/load tools keep everything organized.
+ComfyUI Prompt Manager is a prompt toolkit for ComfyUI. It helps you manage, save, and reuse prompts along with their LoRAs and trigger words. It generates prompts with ComfyUI’s own text encoders (recommended, because Comfy manages the memory), and can also run a local llama.cpp model if you prefer that. It also extracts metadata from images, videos, and JSON files, so you can turn them into reusable prompts — and the **Prompts** sidebar and save/load tools keep everything organized.
 
 [See Installation Guide](#installation)
 
 [See Node Reference](docs/feature-reference.md)
 
+[See the node guide](docs/README.md)
+
 [See Prompt Composer](#prompt-composer)
+
+**UI update in 3.1.0:** Prompt Manager has a refreshed look across its nodes and browser.
+
+Prompt Manager shares its appearance with [FBnodes](https://github.com/FranckyB/ComfyUI-FBnodes) and H3 RefMod Picker on the classic canvas and in Nodes 2.0. The previous Prompt Manager and Prompt Manager (Basic) remain available as legacy nodes for saved workflows.
+
+In settings, **FBnodes > Appearance > Node appearance** offers Midnight Harbor (the original blue), Porcelain, Quiet Graphite, Ember Workshop, Twilight Garden, and ComfyUI's theme colors. The choice is shared with FBnodes and RefMod Picker. Manually colored node outlines are preserved.
 
 ## What This Provides
 
 - **Prompt Manager**:
   - For saving and loading Prompts.
   - These saved prompts can include LoRA stacks, trigger words, as well as thumbnails.
-- **Prompt Generator**:
-  - To run a local LLM (llama.cpp or Ollama), or directly use ComfyUI's CLIP/text encoders.
+- **Prompt Generator (V2)**:
+  - Generates prompts with ComfyUI's own text encoders. Llama.cpp server is supported if you prefer a GGUF model.
   - Also supports image analysis when using Vision Capable models.
+  - Prompt Generator (legacy) remains available for existing workflows.
 - **Prompt Composer**:
   - For building prompts from reusable prompt fragments such as attire, expression, action, style, ambience, and more.
   - Supports the v2 Prompt Composer library format with thumbnails, prompt groups, subject-aware group behavior, LoRAs, RefMods, random multi-prompt selection, and video/image composition modes.
@@ -62,7 +71,7 @@ ComfyUI Prompt Manager is a prompt toolkit for ComfyUI. It helps you manage, sav
 
 - Prompt Manager: Supports Prompts, LoRA stacks, trigger words and thumbnail for workflows.
 - Prompt Manager (Basic): Simple no-frills basic version (The OG).
-- Prompt Generator: prompt creation and enhancement using llama.cpp, Ollama, or a connected ComfyUI CLIP/text encoder.
+- Prompt Generator: prompt creation and enhancement with ComfyUI's text encoders, or llama.cpp if you prefer it.
 - Prompt Extractor: Reads metadata from images/videos/JSON and outputs prompt + LoRA + recipe context.
 - Prompt Composer: Build prompts from reusable fragments, with random prompt groups, subject-aware composition, LoRA/RefMod support, and image/video generation modes.
 - Prompt Layout Builder: Draw boxes over a scene prompt (or load them from an LLM) and output a layout prompt for MOSS-Image, Ideogram 4 or Krea 2.
@@ -87,18 +96,20 @@ Workflow examples are provided to help understand the basics.
 - Addon settings are available in ComfyUI Preferences (Settings) under Prompt Manager.
 - This is where you set model/backend defaults, NSFW visibility defaults, view preferences, and more.
 - If you want the Prompt Generator dropdowns to show only your local models, enable `Hide downloadable built-in models` in these settings.
-- Prompt Generator backend choices (llama.cpp, Ollama) and related options are configured there.
-- The Prompt Generator's system prompts are fully user-customizable. They're stored in `user/default/prompt_generator_data.json` and can be created and edited with the **Prompt Library Hub** (sidebar) — your custom prompts then show up directly in the Prompt Generator node.
+- Prompt Generator defaults are configured there: the preferred native text encoder, and llama.cpp paths if you use the Llama engine.
+- The Prompt Generator's system prompts are fully user-customizable. They're stored in `user/default/Prompt-Manager/prompt_generator_data.json` and can be created and edited with the **Prompt Library Hub** (sidebar) — your custom prompts then show up directly in the Prompt Generator node.
+- **Edit / Generate Prompt MiniMax Outpaint** writes a MiniMax H3 Image outpaint prompt: connect the outpaint canvas (the picture on its gray-padded canvas, e.g. Load Image+'s `image` output with Pad on) and optionally say what you want in the new area. Existing installs get it with the Prompt Library Hub's re-import of the default prompts.
 
 ## Documentation
 
 - Detailed node reference: [docs/feature-reference.md](docs/feature-reference.md)
+- Node guide: [docs/README.md](docs/README.md)
 
 ## Prompt Composer
 
 Prompt Composer is a visual prompt builder for assembling full prompts from reusable fragments such as characters, expressions, attire, action, lighting, ambience, style, environment, and camera.
 
-The Prompt Composer library now uses a more flexible v2 format built around prompt groups. This makes it much easier to add new groups, organize categories inside them, keep subject behavior per group, and manage larger prompt libraries without relying on the older flat composer JSON layout.
+The Prompt Composer library uses a v2 format built around prompt groups, with categories and subject behavior for organizing prompt fragments.
 
 - Compose output before or after the selected prompt source, or use it on its own.
 - Return output as plain text or JSON.
@@ -121,15 +132,15 @@ Node-side Prompt Composer controls include:
 
 ### Saving And Reloading Composer Workflows
 
-The **Library Manager** node (formerly Compose Manager, and replacing Recipe Manager) saves and reloads the `manager_data` of **Prompt Manager**, the **Recipe** nodes, **Prompt Composer** and **Prompt Layout Builder**; they all share the `MANAGER_DATA` type. The Prompt Browser marks their entries **P**, **C** and **L** (recipes show under Type: Recipe). Connect Library Manager's `manager_data` to Prompt Composer's `manager_data` input to restore a saved Composer setup.
+The **Library Manager** node saves and reloads the `manager_data` of **Prompt Manager**, the **Recipe** nodes, **Prompt Composer** and **Prompt Layout Builder**; they all share the `MANAGER_DATA` type. The Prompt Browser marks their entries **P**, **C** and **L** (recipes show under Type: Recipe). Connect Library Manager's `manager_data` to Prompt Composer's `manager_data` input to restore a saved Composer setup.
 
-To restore a saved Composer setup in **Prompt Composer**, use the **second row of toggles** on the node:
+To restore a saved Composer setup in **Prompt Composer**, use the input toggles on the node:
 
-- **Sync** rebuilds the Prompt Composer graph from the incoming `compose_data`
-- **Prompt** uses the prompt stored in the incoming `compose_data`
-- **LoRA** uses the LoRAs stored in the incoming `compose_data`
+- **Sync** reloads the Composer card state from the incoming `manager_data`
+- **Prompt** uses the prompt stored in the incoming `manager_data`, or the connected prompt if none is saved
+- **LoRA** uses the saved LoRA input from the incoming `manager_data`
 
-This allows `compose_data` to take priority over directly connected prompt and LoRA inputs when those toggles are enabled.
+The Prompt and LoRA toggles select saved inputs instead of directly connected prompt and LoRA inputs.
 
 <div align="center">
   <figcaption>Use Prompt Composer to build prompts from reusable fragments, including random multi-prompt groups.</figcaption>
@@ -171,7 +182,8 @@ See [docs/feature-reference.md](docs/feature-reference.md#prompt-layout-builder)
    cd ComfyUI-Prompt-Manager
    pip install -r requirements.txt
    ```
-4. Install [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/master):
+4. The Prompt Generator's **Native** engine needs no extra install. It lists every `.safetensors` text encoder in `models/text_encoders`, grouped by folder, and ComfyUI runs it with its own memory management. Native is the default and the one to use unless you specifically want llama.cpp.
+5. Optional: install [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/master) if you prefer the **Llama** engine:
    - Windows:
      ```bash
      winget install llama.cpp
@@ -183,9 +195,9 @@ See [docs/feature-reference.md](docs/feature-reference.md#prompt-layout-builder)
      brew install llama.cpp
      ```
      Homebrew builds ggml with **Vulkan** and OpenBLAS on Linux (and Metal on Apple Silicon), so GPU offload works there as well. Otherwise build llama.cpp yourself with `-DGGML_CUDA=ON` (or `-DGGML_VULKAN=ON`) and set **Custom Llama Path** to the build folder.
-5. Place custom `.gguf` models in models/gguf.
+6. For the Llama engine, place custom `.gguf` models in models/gguf.
    - Or use preferences to set a custom path.
-6. Restart ComfyUI.
+7. Restart ComfyUI.
 
 **Checking that your llama.cpp can use the GPU** — run this in a terminal, using the same path the Prompt Generator resolves (it is printed as `llama-server:` in the console):
 
@@ -195,12 +207,15 @@ llama-server --list-devices
 
 If it prints `Available devices:` followed by `CUDA0: ...` or `Vulkan0: ...`, GPU offload works. If it prints `(none)`, that build (or its driver) cannot use your GPU — Prompt Generator will then run the model on CPU and say so at startup.
 
-**Using the CLIP/text encoder backend**: No additional setup is needed. Connect any ComfyUI `CLIP` output to the Prompt Generator node's `clip` input. When `clip` is connected, the node bypasses llama.cpp/Ollama and generates prompts directly through the text encoder.
+**Using the native engine**: This is the default. Any `.safetensors` text encoder ComfyUI already has in `models/text_encoders` shows up in the model list, under its folder. Not every one of those files can write a prompt, so the node does not pick one for you. Set **Preferred Native Model** in settings and the node's first choice is `(use default)`. Leave that preference on `(None)` and a new node starts on `(select model)`; running it then asks you to pick an encoder or set one in settings. ComfyUI loads and unloads the encoder the same way it does a CLIP, which is why Native is recommended over llama.cpp for memory use.
 
 
 **Data Location**
-All data generated by the nodes is saved under user/default folder. The data is saved in JSON format and the thumbnail data is also included, saved as base64 data URL. The node creates a backup folder that keeps 5 daily copies in the hope of preventing any mishap. As the node supports exporting the JSON, be safe and make backups from time to time.
+Prompt Manager libraries, Composer data and backups are stored in `user/default/Prompt-Manager/` inside your ComfyUI user directory. Existing data in `user/default/` is moved automatically at startup, including Composer icons and backups. If a destination file already exists with different content, it is kept active and the old file is preserved under `Prompt-Manager/migration_conflicts/`. Leftover temporary saves are also preserved there so later saves cannot overwrite them. Check the startup log and reconcile those files manually. A failed migration stops the add-on from loading so it cannot silently replace your data with defaults. Symbolic links in the old data are not moved automatically; resolve them manually before restarting.
+
+The libraries are saved in JSON format, with thumbnail data included as base64 data URLs. The `prompt_backups` folder keeps up to five daily copies; Composer also maintains its own replacement backups. Rotating backups are not updated on the migration startup, so the migrated backups remain intact. Export your libraries and keep independent backups from time to time.
 
 ## Requirements
 - huggingface_hub
-- llama-server, Ollama or Comfy's text encoders (Much Slower)
+- ComfyUI text encoders for the Native engine (recommended)
+- llama-server, only if you use the Llama engine

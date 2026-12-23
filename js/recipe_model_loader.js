@@ -424,6 +424,9 @@ app.registerExtension({
                 widget = {
                     name: "_recipe_model_loader_info",
                     type: "custom",
+                    // Drawn only, no value: a saved slot here lines the values up with the
+                    // frontend's socket-only migration (manager_data), which then drops `model`.
+                    serialize: false,
                     y: 0,
                     computeSize: () => {
                         const rows = _buildRows(this._recipeModelLoaderInfo || {});

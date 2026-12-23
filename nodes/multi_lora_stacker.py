@@ -5,6 +5,7 @@ import importlib
 import os
 import sys
 
+from ..py.lora_stacks import coerce_lora_stack, normalize_lora_slots
 from ..py.lora_utils import resolve_lora_path
 try:
     from ..py.lora_utils import get_lora_relative_path
@@ -151,11 +152,41 @@ def _build_lora_stack(loras_json):
     return stack, trigger_words
 
 
+def _widget_entries(stack):
+    """The LoRA Manager rows for one slot: name, strength, clip strength, on."""
+    entries = []
+    for path, strength, clip_strength in coerce_lora_stack(stack):
+        name = str(path).replace("\\", "/").strip()
+        if not name:
+            continue
+        entries.append({
+            "name": name,
+            "strength": strength,
+            "clipStrength": clip_strength,
+            "active": True,
+        })
+    return entries
+
+
+def _merge_stacks(incoming, own):
+    """The connected stack, then the node's own: a LoRA in both keeps the node's
+    strengths, in the connected stack's place, so it is applied once."""
+    merged = list(incoming)
+    index = {path: i for i, (path, _model, _clip) in reversed(list(enumerate(merged)))}
+    for entry in own:
+        if entry[0] in index:
+            merged[index[entry[0]]] = entry
+        else:
+            index[entry[0]] = len(merged)
+            merged.append(entry)
+    return merged
+
+
 class MultiLoraStackerLM:
     """Multi-slot LoRA stacker with per-slot and combined stack outputs."""
 
-    NAME = "Multi Lora Stacker (LoraManager)"
-    CATEGORY = "Prompt Manager"
+    NAME = "Multi LoRA Stacker"
+    CATEGORY = "Prompt Manager/LoRA"
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -174,6 +205,13 @@ class MultiLoraStackerLM:
                     "max": 4,
                     "tooltip": "Number of LoRA stacks to expose and combine.",
                 }),
+                "replace_from_input": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "On: a run replaces the stacks shown here with the connected multi_lora_stack. Off: the connected stacks are merged with these (connected first).",
+                }),
+                "multi_lora_stack": ("MULTI_LORA_STACK", {
+                    "tooltip": "A multi_lora_stack to add: merged with the stacks here, or with Replace Stacks on, copied into them.",
+                }),
             },
         }
 
@@ -183,7 +221,8 @@ class MultiLoraStackerLM:
     DESCRIPTION = (
         "Multi-slot LoRA stacker with a visual 4-panel UI (A / B / C / D). "
         "Outputs one MULTI_LORA_STACK payload plus one combined LORA_STACK "
-        "containing A+B+C+D in order."
+        "containing A+B+C+D in order. A connected multi_lora_stack is merged with "
+        "the stacks shown, or with Replace Stacks on, replaces them."
     )
 
     def stack_multi(
@@ -193,16 +232,34 @@ class MultiLoraStackerLM:
         loras_state_c="[]",
         loras_state_d="[]",
         stack_count=2,
+        replace_from_input=False,
+        multi_lora_stack=None,
         **kwargs,
     ):
-        stack_a, triggers_a = _build_lora_stack(loras_state_a)
-        stack_b, triggers_b = _build_lora_stack(loras_state_b)
-        stack_c, triggers_c = _build_lora_stack(loras_state_c)
-        stack_d, triggers_d = _build_lora_stack(loras_state_d)
-
-        count = max(1, min(4, int(stack_count or 2)))
-        slot_stacks = [stack_a, stack_b, stack_c, stack_d]
-        slot_triggers = [triggers_a, triggers_b, triggers_c, triggers_d]
+        replaced = None
+        if replace_from_input and multi_lora_stack is not None:
+            incoming = normalize_lora_slots(multi_lora_stack, "a")
+            replaced = {slot: _widget_entries(incoming[slot]) for slot in "abcd"}
+            built = {slot: _build_lora_stack(replaced[slot]) for slot in "abcd"}
+            slot_stacks = [built[slot][0] for slot in "abcd"]
+            slot_triggers = [built[slot][1] for slot in "abcd"]
+            occupied = [index for index, stack in enumerate(slot_stacks) if stack]
+            count = (occupied[-1] + 1) if occupied else 1
+        else:
+            stack_a, triggers_a = _build_lora_stack(loras_state_a)
+            stack_b, triggers_b = _build_lora_stack(loras_state_b)
+            stack_c, triggers_c = _build_lora_stack(loras_state_c)
+            stack_d, triggers_d = _build_lora_stack(loras_state_d)
+            count = max(1, min(4, int(stack_count or 2)))
+            slot_stacks = [stack_a, stack_b, stack_c, stack_d]
+            slot_triggers = [triggers_a, triggers_b, triggers_c, triggers_d]
+            if multi_lora_stack is not None:
+                incoming = normalize_lora_slots(multi_lora_stack, "a")
+                slot_stacks = [_merge_stacks(incoming[slot], own) for slot, own in zip("abcd", slot_stacks)]
+                # A stack only the input fills still counts.
+                occupied = [index for index, stack in enumerate(slot_stacks) if stack]
+                if occupied:
+                    count = max(count, occupied[-1] + 1)
         slot_keys = ["a", "b", "c", "d"]
 
         multi_lora_stack = {}
@@ -217,59 +274,18 @@ class MultiLoraStackerLM:
                 multi_lora_stack[slot_keys[i]] = []
 
         trigger_words_text = ",, ".join(trigger_words) if trigger_words else ""
-        return (multi_lora_stack, combined_lora_stack, trigger_words_text)
-
-
-def _coerce_lora_stack(raw_stack):
-    """Normalize an incoming LORA_STACK-like payload to list[(path, model, clip)]."""
-    if raw_stack is None:
-        return []
-
-    if isinstance(raw_stack, dict) and "__value__" in raw_stack:
-        raw_stack = raw_stack.get("__value__")
-
-    if not isinstance(raw_stack, list):
-        return []
-
-    out = []
-    for item in raw_stack:
-        if isinstance(item, (list, tuple)) and len(item) >= 1:
-            path = str(item[0] or "").strip()
-            if not path:
-                continue
-            try:
-                model_strength = float(item[1]) if len(item) >= 2 else 1.0
-            except Exception:
-                model_strength = 1.0
-            try:
-                clip_strength = float(item[2]) if len(item) >= 3 else model_strength
-            except Exception:
-                clip_strength = model_strength
-            out.append((path, model_strength, clip_strength))
-            continue
-
-        if isinstance(item, dict):
-            path = str(item.get("path") or item.get("name") or "").strip()
-            if not path:
-                continue
-            try:
-                model_strength = float(item.get("model_strength", item.get("strength", 1.0)))
-            except Exception:
-                model_strength = 1.0
-            try:
-                clip_strength = float(item.get("clip_strength", model_strength))
-            except Exception:
-                clip_strength = model_strength
-            out.append((path, model_strength, clip_strength))
-
-    return out
+        result = (multi_lora_stack, combined_lora_stack, trigger_words_text)
+        if replaced is None:
+            return result
+        return {"ui": {"pm_replace": [{**replaced, "stack_count": count}]}, "result": result}
 
 
 class MultiLoraCombine:
     """Combine optional multi stack + optional A/B/C/D stacks into one MULTI_LORA_STACK."""
 
     NAME = "Multi LoRA Combine"
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/LoRA"
+    DEPRECATED = True
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -311,23 +327,15 @@ class MultiLoraCombine:
         lora_stack_d=None,
         **kwargs,
     ):
-        # Start from empty payload when no multi input is connected.
-        out_a = []
-        out_b = []
-        out_c = []
-        out_d = []
-
-        if isinstance(multi_lora_stack, dict):
-            out_a = _coerce_lora_stack(multi_lora_stack.get("a"))
-            out_b = _coerce_lora_stack(multi_lora_stack.get("b"))
-            out_c = _coerce_lora_stack(multi_lora_stack.get("c"))
-            out_d = _coerce_lora_stack(multi_lora_stack.get("d"))
+        # A plain LoRA stack (the Prompt Manager's when one slot has LoRAs) is slot A.
+        slots = normalize_lora_slots(multi_lora_stack, "a")
+        out_a, out_b, out_c, out_d = (slots[slot] for slot in "abcd")
 
         # Append separate stack inputs to each slot (if connected).
-        out_a.extend(_coerce_lora_stack(lora_stack_a))
-        out_b.extend(_coerce_lora_stack(lora_stack_b))
-        out_c.extend(_coerce_lora_stack(lora_stack_c))
-        out_d.extend(_coerce_lora_stack(lora_stack_d))
+        out_a.extend(coerce_lora_stack(lora_stack_a))
+        out_b.extend(coerce_lora_stack(lora_stack_b))
+        out_c.extend(coerce_lora_stack(lora_stack_c))
+        out_d.extend(coerce_lora_stack(lora_stack_d))
 
         merged = {
             "a": out_a,
@@ -342,7 +350,8 @@ class MultiLoraSplitter:
     """Split one MULTI_LORA_STACK payload into A/B/C/D LORA_STACK outputs."""
 
     NAME = "Multi LoRA Splitter"
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/LoRA"
+    DEPRECATED = True
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -360,58 +369,37 @@ class MultiLoraSplitter:
     DESCRIPTION = "Split a MULTI_LORA_STACK payload into LORA_STACK outputs A/B/C/D."
 
     def split_multi(self, multi_lora_stack, **kwargs):
-        if not isinstance(multi_lora_stack, dict):
-            return ([], [], [], [])
-
-        out_a = _coerce_lora_stack(multi_lora_stack.get("a"))
-        out_b = _coerce_lora_stack(multi_lora_stack.get("b"))
-        out_c = _coerce_lora_stack(multi_lora_stack.get("c"))
-        out_d = _coerce_lora_stack(multi_lora_stack.get("d"))
-        return (out_a, out_b, out_c, out_d)
+        # A plain LoRA stack (the Prompt Manager's when one slot has LoRAs) is slot A.
+        slots = normalize_lora_slots(multi_lora_stack, "a")
+        return tuple(slots[slot] for slot in "abcd")
 
 
-class LoraStackCombine:
-    """Combine up to four LORA_STACK inputs into one merged LORA_STACK output."""
+class MultiLoraRelay:
+    """LoRA stacks in and out as one set of slots A-D and as four plain stacks: a stack wired to a slot is appended
+    to it, so the node combines and splits, and passes through on both ends like Recipe Relay."""
 
-    NAME = "LoRA Stack Combine"
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/LoRA"
 
     @classmethod
     def INPUT_TYPES(cls):
+        slots = {f"lora_stack_{slot}": ("LORA_STACK", {"tooltip": f"Appended to slot {slot.upper()}."}) for slot in "abcd"}
         return {
             "required": {},
             "optional": {
-                "lora_stack_a": ("LORA_STACK", {
-                    "tooltip": "Optional LORA_STACK to append first.",
+                "lora_stacks": ("LORA_STACK,MULTI_LORA_STACK", {
+                    "tooltip": "LoRA stacks for slots A-D, from a Prompt Manager or another relay; a plain LoRA stack is slot A.",
                 }),
-                "lora_stack_b": ("LORA_STACK", {
-                    "tooltip": "Optional LORA_STACK to append second.",
-                }),
-                "lora_stack_c": ("LORA_STACK", {
-                    "tooltip": "Optional LORA_STACK to append third.",
-                }),
-                "lora_stack_d": ("LORA_STACK", {
-                    "tooltip": "Optional LORA_STACK to append fourth.",
-                }),
+                **slots,
             },
         }
 
-    RETURN_TYPES = ("LORA_STACK",)
-    RETURN_NAMES = ("lora_stack",)
-    FUNCTION = "combine_lora_stacks"
-    DESCRIPTION = "Combine up to four LORA_STACK inputs into one LORA_STACK output."
+    RETURN_TYPES = ("MULTI_LORA_STACK", "LORA_STACK", "LORA_STACK", "LORA_STACK", "LORA_STACK")
+    RETURN_NAMES = ("lora_stacks", "lora_stack_a", "lora_stack_b", "lora_stack_c", "lora_stack_d")
+    FUNCTION = "relay"
+    DESCRIPTION = "Combine and split LoRA stacks: slots A-D come in as one set and as separate stacks, and go out both ways."
 
-    def combine_lora_stacks(
-        self,
-        lora_stack_a=None,
-        lora_stack_b=None,
-        lora_stack_c=None,
-        lora_stack_d=None,
-        **kwargs,
-    ):
-        merged = []
-        merged.extend(_coerce_lora_stack(lora_stack_a))
-        merged.extend(_coerce_lora_stack(lora_stack_b))
-        merged.extend(_coerce_lora_stack(lora_stack_c))
-        merged.extend(_coerce_lora_stack(lora_stack_d))
-        return (merged,)
+    def relay(self, lora_stacks=None, lora_stack_a=None, lora_stack_b=None, lora_stack_c=None, lora_stack_d=None):
+        incoming = normalize_lora_slots(lora_stacks, "a")
+        added = {"a": lora_stack_a, "b": lora_stack_b, "c": lora_stack_c, "d": lora_stack_d}
+        out = {slot: incoming[slot] + coerce_lora_stack(added[slot]) for slot in "abcd"}
+        return (out, out["a"], out["b"], out["c"], out["d"])

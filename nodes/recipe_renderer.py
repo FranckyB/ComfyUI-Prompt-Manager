@@ -251,7 +251,7 @@ class WorkflowRenderer:
     RETURN_TYPES = ("IMAGE", "LATENT", "MANAGER_DATA")
     RETURN_NAMES = ("output_image", "output_latent", "manager_data")
     FUNCTION = "execute"
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Recipe"
     OUTPUT_NODE = False
     DESCRIPTION = (
         "Render-only node. Accepts manager_data, loads models, samples, "

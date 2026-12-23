@@ -10,6 +10,7 @@ Allows for Saving and Loading prompts quickly using the Prompt Browser UI.
     - If not set, a Pop Up will ask you to select the model to use for generation.
   - Enable Edit mode to enable writing Prompts directly in the Browser.
     - Be sure to save the prompt before generating its thumbnail
+    - Use the load icon on the thumbnail to preview the latest saved Save Image+ output; save the prompt to keep it. For batches, the last saved image is used. Outputs are tracked only while this browser session is open; run a workflow with saving enabled if none is available.
   - Right click provides other options such as:
     - Tagging as NSFW (filtering by default can be enabled in prefs)
     - Moving or Renaming
@@ -26,10 +27,10 @@ Allows for Saving and Loading prompts quickly using the Prompt Browser UI.
     - **Do note: If a prompt is saved again, this can change the LoRAs assigned to the Prompt**
 - LoRA Support:
     - Supports the Add-On LoRA Manager to display LoRA Thumbnails on Hover.
-    - LoRA input supports either Traditional LoRA Stackers or the new included Multi LoRA Stack.
+    - LoRA input supports either Traditional LoRA Stackers or the new included Multi LoRA Stacker.
     - Using normal LoRA Stackers, two stacks of LoRAs can be used and will be displayed in our UI.
-    - Connecting Multi LoRA Stack instead allows up to four stacks to be displayed.
-        - Multi LoRA Stack uses the LoRA Manager add-on at its core and is needed for it to work.
+    - Connecting Multi LoRA Stacker instead allows up to four stacks to be displayed.
+        - Multi LoRA Stacker uses the LoRA Manager add-on at its core and is needed for it to work.
     - When LoRAs are used, the UI will display them as tags, allowing strength editing or toggling On or Off.
     - A list of Trigger words can be connected and will be displayed as Tags that can be toggled On or Off.
     - LoRAs are saved with prompt entries; this includes their state (On or Off) as well as their Strength.
@@ -38,6 +39,13 @@ Allows for Saving and Loading prompts quickly using the Prompt Browser UI.
 - The New Prompt Button is practical when you want to clear everything, including LoRAs, and start fresh.
 - The More button allows access to Exporting your Saved Prompt, but also merging another JSON. Be careful.
 
+### Prompt Manager v2
+- Click the prompt selector to browse the library. The disk icon opens the save editor and has a blue outline when the prompt text, LoRAs or trigger words have unsaved edits.
+- The save editor starts with a copy name, so saving a changed prompt does not replace the original. Change the name and category as needed; saving over an existing name requires confirmation.
+- The save icon works even when it is grey, including to save connected LoRAs and trigger words. The arrows step through prompts. When unsaved-change warnings are enabled, opening the browser, switching or clearing offers Save, Discard and Switch, or Cancel. Canceling the browser keeps the draft.
+- The clear icon starts a blank draft without deleting the library entry. Connected inputs remain connected and can contribute LoRAs and trigger words after a run.
+- Right-click the selector to undo LoRA and trigger-word edits. Delete prompts from their browser context menu; import and export libraries from the prompts sidebar.
+
 ### Prompt Manager (Basic)
 A simpler no frills version that supports only Prompts. (This is the OG node)
 - Select category and prompt using a purely comfy UI.
@@ -45,50 +53,55 @@ A simpler no frills version that supports only Prompts. (This is the OG node)
 - If NSFW filtering is enabled, NSFW Prompts will be hidden.
 - LLM input toggle works similar to full node.
 
+### Simple Prompt Extractor
+- Connect a file-backed VIDEO or an IMAGE directly from Load Image or Load Image+. The node reads embedded metadata and outputs positive and negative prompts and a `MULTI_LORA_STACK` compatible with Multi LoRA Stacker.
+- Images are tensors without embedded metadata, so arbitrary image-processing nodes cannot provide the original file; connect the loader directly. Videos without a file-backed source cannot be extracted.
+- The source file must still exist and contain supported prompt metadata. LoRA slots C and D are available when the embedded recipe provides them.
 
-### Prompt Generator
-Generates prompts using a local LLM. Supports either Llama.cpp or Ollama, but can also be used directly with Comfy's Text encoders.
+
+### Prompt Generator (V2)
+Generates prompts with ComfyUI's own text encoders (the Native engine, the default, and the one recommended for memory use). It lists every `.safetensors` in `models/text_encoders`, grouped by folder. Llama.cpp is still available if you prefer a GGUF model.
 Allows downloading of 3 different sizes of Unsloth's Qwen 3.5, but users are free to add more models in models/gguf. If found, the add-on will list them. (Refresh when adding new ones)
 
 - Comes with a bundle of pre-made System Prompts. 
 - Use the arrows beside the system prompt name to cycle through saved prompts across categories, or click the name to open Prompt Browser on System Prompts. When loading workflows, legacy names such as `Enhance Prompt (Image)` are matched to current entries. Missing prompts fall back to `Image / Enhance Prompt` (or the first available entry if that default was removed), without changing other widget values.
+- The prompt selector below the text box browses Prompt Manager's saved prompts. Use the disk icon to save (a blue outline marks unsaved text), the arrows to switch, and the clear icon for a blank prompt. When warnings are enabled, unsaved text is protected before browsing, switching or clearing. Saving an existing prompt starts with a copy name and retains its saved LoRAs, trigger words and recipe data.
+- The browser and save editor open in the existing **LLM** category when available; otherwise they use the previous category behavior. You can still select another category.
 - Create your own system prompts with the **Prompt Library Hub** (sidebar) or by clicking the system prompt name
 - I highly recommend using the **rgthree add-on** and enable *"Auto Nest Subdirectories in Menus"*. This will display categories as submenus.
 - Options to output in JSON format and enable Thinking mode.
 - The stop_server_after toggle:
-  - Kills Llama.cpp after generating the prompt
-  - Tries to force Ollama to unload the current model
+  - Drops the native text encoder, or stops llama.cpp, after generating the prompt
 - The clear_vram_on_run toggle:
   - Unloads Comfy's model from memory before generating the prompt
   - Clears Vram again once the prompt is generated.
   - It is recommended to leave on, unless you are using small models
-- Both Stop_server and clear_vram are ignored when using Text encoders, as we instead let Comfy manage the VRAM.
-- Expected llama.cpp startup failures log one actionable summary without a console traceback. Enable **Show everything in Console** in Prompt Generator Options and retry to see the traceback, full launch command, and server stderr. The workflow still fails normally, and unexpected errors retain their tracebacks.
+- On the Native engine, Clear VRAM is skipped and ComfyUI makes room for the text encoder itself. Unload after still drops that encoder when the run ends.
+- Expected llama.cpp startup failures log one actionable summary without a console traceback. Enable **Show console** under Options and retry to see the traceback, full launch command, and server stderr. The workflow still fails normally, and unexpected errors retain their tracebacks.
 - Lastly, the **Model Selection**:
-  - (Use Default): Uses the default model set in preferences, or the first found, if not set.
+  - Llama, (use default): uses the preferred Llama model, or the first one found when that preference is left on auto-select.
+  - Native: (use default) only when Preferred Native Model is set. Otherwise the first choice is (select model). A run with nothing selected warns you to pick an encoder or set one in settings. It does not take the first file in the folder.
   - Missing saved model selections fall back to the default selection with a console warning. If no suitable model is available, generation still reports an error.
   - 3 Different Quant size of Qwen 3.5 can be automatically downloaded.
   - Any models you add in models/gguf, or any custom folder if set in preferences.
   - If you no longer want to see the built-in download entries, enable the `Hide downloadable built-in models` preference under Prompt Manager settings.
-- For Multi-image support, connect the Generator Option node.
-- Use the Prompt Generator Options node for controlling model parameters.
+- Connect an image to `image_1` to reveal `image_2`, and so on, up to 10 inputs. Each input also accepts an image batch. Images are sent in input order.
+- The `system_prompt` and `user_prompt` STRING inputs sit below the image inputs. Under **Options**, turn on **System** or **User** to use the connected text instead of the selected system prompt or the prompt text area. The replaced control is greyed out, and a toggle can only be turned on while its input is connected.
+- Expand **Options** to set sampling parameters, Llama context and GPU, Native maximum length, and console logging. Native max length defaults to 4096 for both modes; increase it manually if thinking is cut off. Context and Max length appear for their respective engines.
 
-### Prompt Generator Options
-This node provides extra control to **Prompt Generator** and is NOT mandatory.  
-- Modify the selected system prompt, by either appending extra instructions or replacing it entirely.
-- Provides extra images input for a Total of 5.
-- Change the System settings for the model
-- Change the GPU used by the LLM
+The previous **Prompt Generator (legacy)** node from the main branch remains available with its old input names; new workflows should use **Prompt Generator** (V2). The legacy node uses V2's Llama backend (or a connected CLIP encoder); its former Ollama backend is not supported.
+
+The **Prompt Generator Options (legacy)** node is available for existing **Prompt Generator (legacy)** workflows. It provides model and sampling settings, custom system-prompt instructions, and up to four additional images. Prompt Generator V2 has these controls integrated; the options node does not connect to V2. Create or edit V2 system prompts in the Prompt Library Hub instead of using instruction overrides.
 
 ### Prompt Library Hub
 The **Prompts** button in ComfyUI's left sidebar opens the Prompt Library Hub (hide it with Settings > Prompt Manager > 4. Advanced Preferences > Show Prompts Sidebar Button): one place to browse, edit, import and export every Prompt Manager library. It has three sections:
-- **Saved Prompts**: pick the type with the Prompt Manager / Prompt Composer / Prompt Layout / Prompt Recipe buttons (saved through Prompt Manager or Library Manager).
+- **Saved Prompts**: everything saved through Prompt Manager or Library Manager (prompts, recipes, Composer setups and layouts); the Prompt Browser's **Type** button filters them.
 - **Saved Snippets**: the snippets used by Prompt Composer.
 - **Saved System Prompts**: the system prompts used by Prompt Generator.
 
 Every section has the same three buttons:
 - **Browse & Edit**: opens the Prompt Browser on that library with the Edit tab on.
-- **Import**: merge a file; when entries already exist you choose to keep or overwrite them. Snippets and System Prompts can also be replaced from a file, and System Prompts can restore the built-in defaults (adds back missing built-in prompts without touching yours). Saved Prompt types share one file, so they only merge.
+- **Import**: merge a file, choosing whether to keep or overwrite existing entries, or replace the library from a file. Replacing Saved Prompts replaces the entire shared library, including recipes, Composer setups and layouts. Saved Prompts and System Prompts can also restore missing built-in prompts without overwriting yours.
 - **Export**: pick the categories to export as one JSON file (Snippets export selected prompt groups as a ZIP).
 
 The Prompt Generator's system prompts are stored in *prompt_generator_data.json*, so you can author your own. Built-in prompts added by updates can be brought into your saved system prompts with **Restore defaults**.

@@ -19,7 +19,8 @@ import server
 import folder_paths
 from PIL import Image
 from io import BytesIO
-from ..py.backup_manager import atomic_save, load_with_fallback, check_backup
+from ..py.backup_manager import atomic_save, load_with_fallback
+from ..py.storage_paths import data_dir
 from ..py.system_prompt_converter import convert_system_prompts, ensure_category_buckets
 
 # ComfyUI-style ANSI console colors (matches app/logger.py)
@@ -28,13 +29,12 @@ YELLOW      = "\033[33m"
 RED         = "\033[31m"
 GREEN       = "\033[32m"
 
-from ..py.model_manager import get_local_models, get_model_path, is_model_local, download_model, get_mmproj_path, has_vision_support
-
-# Ollama integration
-from ..py.ollama_wrapper import generate_chat as ollama_generate_chat, unload_model as ollama_unload_model
+from ..py.model_manager import get_local_models, get_model_path, is_model_local, download_model, get_mmproj_path, get_mmproj_for_model, get_huggingface_models, has_vision_support, get_native_models, preferred_native_model, resolve_native_model
 
 # ComfyUI interrupt helper
 import comfy.model_management
+import comfy.sd
+import comfy.utils
 
 # Try to import preferences cache, fallback to empty dict if not available
 try:
@@ -50,6 +50,16 @@ _current_gpu_device = None
 _job_handle = None
 _close_llama_on_exit = True
 _model_default_params = None
+# Llama thinking runs that outgrow Context keep the size that worked until restart.
+_session_thinking_context = None
+_THINKING_LIMIT = 32768
+_THINKING_BUMPS = 4
+
+
+def _next_thinking_limit(value):
+    value = int(value)
+    nxt = min(_THINKING_LIMIT, max(value * 2, value + 2048))
+    return nxt if nxt > value else value
 
 class PromptGeneratorStartupError(RuntimeError):
     def __init__(self, message, show_everything_in_console=False):
@@ -274,7 +284,7 @@ LEGACY_MODE_TO_ENTRY = {
 
 
 def _get_prompt_generator_data_path():
-    return os.path.join(folder_paths.get_user_directory(), "default", "prompt_generator_data.json")
+    return os.path.join(data_dir(), "prompt_generator_data.json")
 
 
 def _get_default_system_prompts_path():
@@ -291,7 +301,7 @@ def _read_json_file(path):
 
 
 def _ensure_prompt_generator_data():
-    """Ensure prompt_generator_data.json exists in user/default, seeding from default_system_prompts.json.
+    """Ensure prompt_generator_data.json exists in the data directory, seeding from default_system_prompts.json.
 
     If the seed file (or an existing user file) is in the old single-bucket
     format, it is converted to category buckets before it is copied/used.
@@ -374,6 +384,22 @@ def _system_prompt_choices():
     return labels or ["Image / Enhance Prompt"]
 
 
+# Image tokens grow with pixels (Qwen: one per 32x32), and the native engine
+# would otherwise take pictures at full size. 1 MP is plenty to describe one.
+MAX_PICTURE_PIXELS = 1024 * 1024
+
+
+def _fit_picture(picture):
+    """A [1, H, W, C] picture scaled down to at most 1 megapixel."""
+    height, width = picture.shape[1], picture.shape[2]
+    if height * width <= MAX_PICTURE_PIXELS:
+        return picture
+    scale = (MAX_PICTURE_PIXELS / (height * width)) ** 0.5
+    new_width, new_height = max(1, round(width * scale)), max(1, round(height * scale))
+    print_pg("Image         :", f"{width}x{height} -> {new_width}x{new_height} (1 MP)")
+    return comfy.utils.common_upscale(picture.movedim(-1, 1), new_width, new_height, "lanczos", "disabled").movedim(1, -1)
+
+
 def _default_system_prompt():
     """Default value for the combined system prompt widget."""
     choices = _system_prompt_choices()
@@ -415,7 +441,6 @@ class PromptGeneratorDataStore:
     @staticmethod
     def load():
         data_path = _ensure_prompt_generator_data()
-        check_backup(data_path)
         data = load_with_fallback(data_path, "PromptGeneratorDataStore")
         if not isinstance(data, dict):
             return {}
@@ -531,6 +556,8 @@ async def generator_load_prompts_file(request):
         file_path = _safe_abspath(data.get("path", ""))
         if not file_path:
             return server.web.json_response({"success": False, "error": "Path is required"})
+        if not file_path.lower().endswith(".json"):
+            return server.web.json_response({"success": False, "error": "Only JSON files can be opened"}, status=400)
         if not os.path.isfile(file_path):
             return server.web.json_response({"success": False, "error": "JSON file not found"}, status=404)
 
@@ -1323,25 +1350,19 @@ class PromptGenerator:
 
     @classmethod
     def _available_models(cls):
-        """Models for the base node's model dropdown. Mirrors the Options node's
-        discovery (Ollama vs llama.cpp) but adds a passthrough first entry so the
-        dropdown defaults to 'use Options node / settings' for backward compat."""
+        """Models for the base node's Llama dropdown, with a passthrough first
+        entry so it defaults to the preferred-model setting."""
         passthrough = "(use default)"
-        backend = _preferences_cache.get("llm_backend", "llama.cpp")
         try:
-            if backend == "ollama":
-                from ..py.ollama_wrapper import discover_ollama_models
-                discovered, _status = discover_ollama_models(_preferences_cache)
-                models = list(discovered) if discovered else []
-            else:
-                from ..py.model_manager import get_all_models
-                models = list(get_all_models() or [])
+            from ..py.model_manager import get_all_models
+            models = list(get_all_models() or [])
         except Exception:
             models = []
         return [passthrough] + models
 
     @classmethod
     def INPUT_TYPES(cls):
+        encoders, encoder_default = cls._native_encoder_choices()
         return {
             "required": {
                 "seed": ("INT", {
@@ -1363,8 +1384,13 @@ class PromptGenerator:
                     "placeholder": "Enter prompt...",
                     "tooltip": "Text prompt (optional when an image is connected; combined with the image when both are given)"
                 }),
-                "image": ("IMAGE", {
-                    "tooltip": "Connect an image (required for 'Analyze Image' and 'Analyze Image with Prompt' modes)"
+                "use_system_input": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Use the connected system-prompt text instead of the selected system prompt."
+                }),
+                "use_user_input": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Use the connected user-prompt text instead of the text area."
                 }),
                 "format_as_json": ("BOOLEAN", {
                     "default": False,
@@ -1382,39 +1408,53 @@ class PromptGenerator:
                     "default": True,
                     "tooltip": "Run aggressive VRAM cleanup before and after generation. Disable on high-VRAM GPUs if you want less aggressive cleanup."
                 }),
-                "options": ("OPTIONS", {
-                    "tooltip": "Optional: Connect options node to control model and parameters"
-                }),
-                "clip": ("CLIP", {
-                    "tooltip": "Optional: Connect a CLIP/text encoder to generate prompts directly without starting llama.cpp/Ollama. Requires a model that supports .generate()."
-                }),
-                "prompt_input": ("STRING", {
-                    "forceInput": True,
-                    "tooltip": "Optional: Connect a text input. When connected, it overrides the prompt widget (which becomes read-only)."
-                }),
                 "model": (cls._available_models(), {
                     "default": "(use default)",
                     "tooltip": "Model to use. Leave on '(use default)' to fall back to the preferred-model setting."
-                })
+                }),
+                "engine": (["native", "llama"], {
+                    "default": "native",
+                    "tooltip": "native: ComfyUI runs a .safetensors text encoder itself (recommended; Comfy manages its memory). llama: a llama.cpp server runs a GGUF model."
+                }),
+                "text_encoder": (encoders, {
+                    "default": encoder_default,
+                    "tooltip": "Text encoder for the native engine. Every .safetensors in models/text_encoders is listed, by folder. (use default) uses Preferred Native Model. (select model) means none is chosen yet."
+                }),
+                "use_model_default_sampling": ("BOOLEAN", {"default": True, "tooltip": "Use the model's default sampling settings."}),
+                "temperature": ("FLOAT", {"default": 0.7, "min": 0.0, "max": 2.0, "step": 0.01}),
+                "top_k": ("INT", {"default": 20, "min": 0, "max": 100, "step": 1}),
+                "top_p": ("FLOAT", {"default": 0.9, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "min_p": ("FLOAT", {"default": 0.05, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "repeat_penalty": ("FLOAT", {"default": 1.0, "min": 1.0, "max": 2.0, "step": 0.01}),
+                "context_size": ("INT", {"default": get_default_context_size(), "min": 512, "max": 32768, "step": 512, "tooltip": "Llama context size."}),
+                "max_length": ("INT", {"default": 4096, "min": 1, "max": 32768, "step": 1, "tooltip": "Native maximum generated tokens."}),
+                "gpu_device": ("STRING", {"default": "", "tooltip": "Llama GPU index; leave empty to use the preference or system default."}),
+                "show_everything_in_console": ("BOOLEAN", {"default": False, "tooltip": "Print prompts, thinking, model response, and startup diagnostics to the console."}),
             },
-            "hidden": {
-                "unique_id": "UNIQUE_ID",
-            }
         }
 
-    CATEGORY = "Prompt Manager"
-    DESCRIPTION = "Generate or enhance prompts using a local LLM via llama.cpp, Ollama, or a connected CLIP/text encoder."
+    CATEGORY = "Prompt Manager/Generator"
+    DESCRIPTION = "Generate or enhance prompts with ComfyUI's own text encoders, or with a local llama.cpp model."
     RETURN_TYPES = ("STRING", "STRING")
     RETURN_NAMES = ("output", "thoughts")
     FUNCTION = "convert_prompt"
+
+    @classmethod
+    def _native_encoder_choices(cls):
+        """(use default) only when a preferred native model is set. Otherwise the
+        node starts on (select model) and will not guess a text encoder."""
+        preferred = preferred_native_model()
+        first = "(use default)" if preferred else "(select model)"
+        return [first] + get_native_models(), first
 
     @classmethod
     def IS_CHANGED(cls, seed, **kwargs):
         return seed
 
     @classmethod
-    def VALIDATE_INPUTS(cls, model="(use default)"):
-        return True if isinstance(model, str) else "Model must be a string."
+    def VALIDATE_INPUTS(cls, model="(use default)", text_encoder=""):
+        # Both lists change with settings and files; a missing choice fails when it is used.
+        return True if isinstance(model, str) and isinstance(text_encoder, str) else "Model must be a string."
 
     @staticmethod
     def is_server_alive():
@@ -1587,7 +1627,7 @@ class PromptGenerator:
                     cmd_args.extend(["--mmproj", mmproj_path])
                     cmd_args_fallback.extend(["--mmproj", mmproj_path])
                 else:
-                    error_msg = f"Error: Vision mode requires an mmproj file for '{model_name}' but none was found.\nPlease ensure an mmproj file exists, or use the Generator Options node to download a vision-capable model."
+                    error_msg = f"Error: Vision mode requires an mmproj file for '{model_name}' but none was found.\nPlease ensure an mmproj file exists or select a vision-capable model."
                     print_pg(error_msg, RED)
                     return (False, error_msg)
 
@@ -1913,28 +1953,28 @@ class PromptGenerator:
         """Aggressive pre-run VRAM cleanup before generation starts."""
         PromptGenerator.flush_vram(unload_models=True)
 
-    def convert_prompt(self, seed: int, system_prompt="Image / Enhance Prompt", prompt="", image=None, format_as_json=False, enable_thinking=True, stop_server_after=True, clear_vram_on_run=True, options=None, clip=None, prompt_input=None, model="(use default)", unique_id=None, **kwargs) -> str:
-        """Convert prompt using llama.cpp server or Ollama, with caching for repeated requests."""
-        global _current_model
+    def convert_prompt(
+        self, seed: int, system_prompt="Image / Enhance Prompt", prompt="", images=None,
+        format_as_json=False, enable_thinking=True, stop_server_after=True, clear_vram_on_run=True,
+        model="(use default)", engine="llama", text_encoder="", use_system_input=False,
+        use_user_input=False, input_system="", input_user="", **kwargs
+    ) -> str:
+        """Convert prompt with a native text encoder, or a llama.cpp server."""
+        global _current_model, _session_thinking_context
+        native = engine == "native"
+        connected_clip = kwargs.get("clip")
+        if use_user_input and isinstance(input_user, str):
+            prompt = input_user
+        if any(re.fullmatch(r"image_[1-9]\d*", name) and int(name[6:]) > 10 for name in kwargs):
+            raise ValueError("Prompt Generator supports at most 10 image inputs.")
 
-        # A connected prompt_input overrides the prompt widget. Broadcast the
-        # received value to the frontend immediately, before any LLM work starts,
-        # so the user can see what is being sent.
-        has_prompt_input = isinstance(prompt_input, str) and bool(prompt_input.strip())
-        if has_prompt_input:
-            prompt = prompt_input
+        option_names = ("use_model_default_sampling", "temperature", "top_k", "top_p",
+                        "min_p", "repeat_penalty", "context_size", "max_length",
+                        "gpu_device", "show_everything_in_console")
+        options = {name: kwargs[name] for name in option_names if name in kwargs}
+        options["gpu_device"] = str(options.get("gpu_device") or "").strip() or _preferences_cache.get("llama_gpu_device") or None
 
-        if unique_id is not None:
-            server.PromptServer.instance.send_sync("prompt-generator-update-text", {
-                "node_id": unique_id,
-                "prompt": prompt,
-                "has_prompt_input": bool(has_prompt_input),
-            })
-
-        # A model selected on the base node overrides the Options node's model.
-        # "(use default)" (the default) means defer to options/settings.
         if isinstance(model, str) and model.strip() and model != "(use default)":
-            options = dict(options) if isinstance(options, dict) else {}
             options["model"] = model
 
         # Legacy widgets (mode / override_system_prompt) from old workflows are
@@ -1942,27 +1982,30 @@ class PromptGenerator:
         print_pg_header()  # Print header for this execution
 
         if clear_vram_on_run:
-            if clip is None:
+            if not native and connected_clip is None:
                 self.cleanup_vram_before_run()
             else:
-                # Skip aggressive pre-run VRAM cleanup when using ComfyUI's CLIP/text encoder;
-                print_pg("VRAM          :", "VRAM flush Skipped for CLIP/text encoder generation.")
+                # ComfyUI's model management makes room for its own text encoder.
+                print_pg("VRAM          :", "VRAM flush Skipped for connected text encoder generation.")
 
-        # Determine LLM backend: "ollama" or "llama.cpp" (only used when no CLIP is connected)
-        use_ollama = (
-            (options and options.get("llm_backend") == "ollama") or
-            _preferences_cache.get("llm_backend", "llama.cpp") == "ollama"
-        )
-
-        # Extract console option from connected options node
         show_everything_in_console = bool(options and options.get("show_everything_in_console", False))
-        use_model_default_sampling = True   # Default to using model defaults
+        use_model_default_sampling = options.get("use_model_default_sampling", True)
 
         # Resolve the selected system prompt and derive behavior from its category.
         selected = self.get_system_prompt_entry(system_prompt)
         prompt_category = selected["category"]
         prompt_label = f"{selected['category']} / {selected['name']}"
-        has_image = image is not None
+        # Accept both legacy names as well as the numbered inputs.
+        if images is None:
+            images = kwargs.get("image")
+        batches = [images] if images is not None else []
+        batches.extend(kwargs[name] for name in sorted(
+            (name for name in kwargs if re.fullmatch(r"image_[1-9]\d*", name) and kwargs[name] is not None),
+            key=lambda name: int(name[6:]),
+        ))
+        # Each batch item is read as a separate picture, in input order.
+        pictures = [_fit_picture(batch[i:i + 1]) for batch in batches for i in range(batch.shape[0])]
+        has_image = bool(pictures)
         has_prompt = bool(str(prompt or "").strip())
         use_vision_model = has_image
 
@@ -1974,26 +2017,22 @@ class PromptGenerator:
 
         print_pg("System prompt :", prompt_label)
 
-        # Prepare the system prompt from the selected entry.
-        base_system_prompt = selected["prompt"]
-
-        # Backward compatibility: allow old Options-node override payloads to continue working.
-        override_prompt = ""
-        if options:
-            override_prompt = str(options.get("override_system_prompt_text", "") or "").strip()
-
-        if override_prompt:
-            base_system_prompt = override_prompt
-
-        if options and "system_prompt" in options:
-            custom_sp = options["system_prompt"]
-            sp_mode = options.get("system_prompt_mode", "replace")
-            if sp_mode == "append":
-                system_prompt = base_system_prompt + "\n\n" + custom_sp
-            else:
-                system_prompt = custom_sp
-        else:
-            system_prompt = base_system_prompt
+        system_prompt = (
+            input_system
+            if use_system_input and isinstance(input_system, str)
+            else selected["prompt"]
+        )
+        legacy_options = kwargs.get("legacy_options")
+        if isinstance(legacy_options, dict):
+            override_prompt = str(legacy_options.get("override_system_prompt_text", "") or "").strip()
+            if override_prompt:
+                system_prompt = override_prompt
+            custom_prompt = str(legacy_options.get("system_prompt", "") or "").strip()
+            if custom_prompt:
+                if legacy_options.get("system_prompt_mode", "replace") == "append":
+                    system_prompt = f"{system_prompt}\n\n{custom_prompt}"
+                else:
+                    system_prompt = custom_prompt
 
         # Add JSON formatting instructions only when `format_as_json` is True.
         # The instruction file is chosen from the selected prompt's category.
@@ -2006,14 +2045,29 @@ class PromptGenerator:
         # system prompt rather than being appended here.
         user_content = prompt
 
-        # === CLIP text-encoder generation path ===
-        # If a CLIP/text encoder is connected, bypass llama.cpp/Ollama entirely.
-        if clip is not None:
+        # === Connected text-encoder generation path ===
+        if connected_clip is not None:
             return self._generate_via_clip(
-                clip=clip,
+                clip=connected_clip,
                 system_prompt=system_prompt,
                 user_content=user_content,
-                image=image if use_vision_model else None,
+                images=pictures,
+                seed=seed,
+                enable_thinking=enable_thinking,
+                options=options,
+                show_everything_in_console=show_everything_in_console,
+                clear_vram_on_run=clear_vram_on_run,
+                prompt=prompt,
+            )
+
+        # === Native text-encoder generation path ===
+        # ComfyUI runs the text encoder itself; llama.cpp is not started.
+        if native:
+            return self._generate_via_clip(
+                clip=self._load_text_encoder(text_encoder, keep=not stop_server_after),
+                system_prompt=system_prompt,
+                user_content=user_content,
+                images=pictures,
                 seed=seed,
                 enable_thinking=enable_thinking,
                 options=options,
@@ -2024,93 +2078,74 @@ class PromptGenerator:
 
         # Always determine a valid model filename before running server
         model_to_use = None
+        if model in get_huggingface_models() and (
+            not is_model_local(model) or (use_vision_model and get_mmproj_for_model(model) and not get_mmproj_path(model))
+        ):
+            if not download_model(model):
+                raise RuntimeError(f"Failed to download the selected model or its vision projector: {model}")
 
-        # ── Preferred model from ComfyUI settings (fallback when Options node model is not set) ──
+        # Preferred model from ComfyUI settings.
         _preferred = _preferences_cache.get("preferred_model", "").strip()
 
-        if use_ollama:
-            # ── Ollama model selection ──
-            # Priority: Options node > preferences > auto-discover from Ollama
-            from ..py.ollama_wrapper import discover_ollama_models
-            discovered, status = discover_ollama_models(_preferences_cache)
-            selected_model = options.get("model") if options else None
-            if selected_model and (selected_model in discovered or f"{selected_model}:latest" in discovered):
-                model_to_use = selected_model
-            else:
-                if selected_model:
-                    print_pg("Warning       :", f"Selected Ollama model '{selected_model}' was not found; falling back to the default model selection.")
-                if _preferred and (_preferred in discovered or f"{_preferred}:latest" in discovered):
-                    model_to_use = _preferred
-                elif discovered:
-                    model_to_use = discovered[0]
+        # ── llama.cpp model selection ──
+        print_pg("Backend       :", "llama.cpp")
+        available_models = get_local_models()
+        preferred_local_model = self.resolve_preferred_model(_preferred, available_models)
+        if options and options.get("model") and not is_model_local(options["model"]):
+            print_pg("Warning       :", f"Selected model '{options['model']}' was not found locally; falling back to the default model selection.")
+
+        if use_vision_model:
+            # Priority: selected model > preferences > auto-discover
+            if options and "model" in options and has_vision_support(options["model"]) and is_model_local(options["model"]):
+                model_to_use = options["model"]
+                print_pg(f"Using selected vision model: {model_to_use}")
+            elif options and "model" in options and is_model_local(options["model"]):
+                # Selected model doesn't support vision
+                print_pg(f"Warning: Model '{options['model']}' has no mmproj (no vision support) but an image is connected for '{prompt_label}'.\nIgnoring model selection and searching for a vision-capable model.")
+                model_to_use = self.find_vision_model(available_models)
+                if model_to_use is None:
+                    error_msg = f"Error: '{prompt_label}' uses an image and requires a vision model (one with an mmproj file). Please select a vision-capable model."
+                    print_pg(error_msg, RED)
+                    raise RuntimeError(error_msg)
+            elif preferred_local_model and is_model_local(preferred_local_model):
+                if has_vision_support(preferred_local_model):
+                    model_to_use = preferred_local_model
+                    print_pg(f"Using preferred model from settings: {model_to_use}")
                 else:
-                    error_msg = (f"Error: No Ollama model available. {status}\n"
-                                 "Pull a model first (e.g. `ollama pull llama3.1`).")
+                    print_pg(f"Warning: Preferred model '{preferred_local_model}' has no mmproj (no vision support) but an image is connected for '{prompt_label}'.\nSearching for a vision-capable model.")
+                    model_to_use = self.find_vision_model(available_models)
+                    if model_to_use is None:
+                        error_msg = f"Error: '{prompt_label}' uses an image and requires a vision model (one with an mmproj file). Please select a vision-capable model."
+                        print_pg(error_msg, RED)
+                        raise RuntimeError(error_msg)
+            else:
+                # Try to find a vision model automatically
+                model_to_use = self.find_vision_model(available_models)
+                if model_to_use is None:
+                    error_msg = f"Error: '{prompt_label}' uses an image and requires a vision model (one with an mmproj file). Please select a vision-capable model."
+                    print_pg(error_msg, RED)
+                    raise RuntimeError(error_msg)
+        else:
+            # Enhance Prompt mode - any model works, prefer text-only for efficiency
+            # Priority: selected model > preferences > auto-select
+            if options and "model" in options and is_model_local(options["model"]):
+                model_to_use = options["model"]
+            elif preferred_local_model and is_model_local(preferred_local_model):
+                model_to_use = preferred_local_model
+            else:
+                if not available_models:
+                    error_msg = "Error: No models found in models/ folder. Please add a .gguf model or select a downloadable model."
+                    print_pg(error_msg, RED)
+                    raise RuntimeError(error_msg)
+                model_to_use = self.find_text_model(available_models)
+                if not model_to_use:
+                    error_msg = "Error: No suitable model found. Please add a .gguf model or select a downloadable model."
                     print_pg(error_msg, RED)
                     raise RuntimeError(error_msg)
 
-            print_pg("Backend       :", "Ollama")
-
-        else:
-            # ── llama.cpp model selection ──
-            print_pg("Backend       :", "llama.cpp")
-            available_models = get_local_models()
-            preferred_local_model = self.resolve_preferred_model(_preferred, available_models)
-            if options and options.get("model") and not is_model_local(options["model"]):
-                print_pg("Warning       :", f"Selected model '{options['model']}' was not found locally; falling back to the default model selection.")
-
-            if use_vision_model:
-                # Priority: Options node > preferences > auto-discover
-                if options and "model" in options and has_vision_support(options["model"]) and is_model_local(options["model"]):
-                    model_to_use = options["model"]
-                    print_pg(f"Using vision model from options node: {model_to_use}")
-                elif options and "model" in options and is_model_local(options["model"]):
-                    # Selected model doesn't support vision
-                    print_pg(f"Warning: Model '{options['model']}' has no mmproj (no vision support) but an image is connected for '{prompt_label}'.\nIgnoring model selection and searching for a vision-capable model.")
-                    model_to_use = self.find_vision_model(available_models)
-                    if model_to_use is None:
-                        error_msg = f"Error: '{prompt_label}' uses an image and requires a vision model (one with an mmproj file). Please download a vision-capable model via the Options node."
-                        print_pg(error_msg, RED)
-                        raise RuntimeError(error_msg)
-                elif preferred_local_model and is_model_local(preferred_local_model):
-                    if has_vision_support(preferred_local_model):
-                        model_to_use = preferred_local_model
-                        print_pg(f"Using preferred model from settings: {model_to_use}")
-                    else:
-                        print_pg(f"Warning: Preferred model '{preferred_local_model}' has no mmproj (no vision support) but an image is connected for '{prompt_label}'.\nSearching for a vision-capable model.")
-                        model_to_use = self.find_vision_model(available_models)
-                        if model_to_use is None:
-                            error_msg = f"Error: '{prompt_label}' uses an image and requires a vision model (one with an mmproj file). Please download a vision-capable model via the Options node."
-                            print_pg(error_msg, RED)
-                            raise RuntimeError(error_msg)
-                else:
-                    # Try to find a vision model automatically
-                    model_to_use = self.find_vision_model(available_models)
-                    if model_to_use is None:
-                        error_msg = f"Error: '{prompt_label}' uses an image and requires a vision model (one with an mmproj file). Please download a vision-capable model via the Options node."
-                        print_pg(error_msg, RED)
-                        raise RuntimeError(error_msg)
-            else:
-                # Enhance Prompt mode - any model works, prefer text-only for efficiency
-                # Priority: Options node > preferences > auto-select
-                if options and "model" in options and is_model_local(options["model"]):
-                    model_to_use = options["model"]
-                elif preferred_local_model and is_model_local(preferred_local_model):
-                    model_to_use = preferred_local_model
-                else:
-                    if not available_models:
-                        error_msg = "Error: No models found in models/ folder. Please add a .gguf model or use Generator Options node to download one."
-                        print_pg(error_msg, RED)
-                        raise RuntimeError(error_msg)
-                    model_to_use = self.find_text_model(available_models)
-                    if not model_to_use:
-                        error_msg = "Error: No suitable model found. Please add a .gguf model or use the Generator Options node to download one."
-                        print_pg(error_msg, RED)
-                        raise RuntimeError(error_msg)
-
-            # Thinking mode is only meaningful if the model explicitly supports it
-            # (no longer tied to Qwen3VL naming — generic check)
-            # Users can always enable thinking; the model will simply ignore it if unsupported.
+        # Thinking mode is only meaningful if the model explicitly supports it
+        # (no longer tied to Qwen3VL naming — generic check)
+        # Users can always enable thinking; the model will simply ignore it if unsupported.
 
         print_pg("Vision mode   :", f"{'ON' if use_vision_model else 'OFF'}")
         print_pg("Thinking mode :", f"{'ON' if enable_thinking else 'OFF'}")
@@ -2119,16 +2154,7 @@ class PromptGenerator:
         # Prepare images for vision modes (needed for cache key)
         images = None
         if use_vision_model:
-            # Gather all images: main image plus up to 4 extra from options
-            images = []
-            if image is not None:
-                images.append(image)
-            # Check for extra images in options (image2-5)
-            if options:
-                for key in ["image2", "image3", "image4", "image5"]:
-                    img = options.get(key, None)
-                    if img is not None:
-                        images.append(img)
+            images = list(pictures)
 
             if not images:
                 error_msg = "Error: An image-dependent prompt was selected but no image is connected. Please connect an image or pick a text-only system prompt."
@@ -2137,50 +2163,39 @@ class PromptGenerator:
 
         # If the current model is not the one we want, or server is not running, restart
         # Also restart if context_size or gpu_device has changed (llama.cpp only)
-        context_size = options.get("context_size", get_default_context_size()) if options else get_default_context_size()
+        requested_context = int(options.get("context_size", get_default_context_size()) if options else get_default_context_size())
+        context_size = requested_context
+        if enable_thinking and _session_thinking_context and int(_session_thinking_context) > context_size:
+            context_size = int(_session_thinking_context)
+            print_pg("Context:", f"Thinking keeps {context_size} from earlier in this session.")
+        context_bumps = 0
         gpu_device = options.get("gpu_device") if options else None
 
-        if not use_ollama:
-            if _current_model != model_to_use or _current_context_size != context_size or _current_gpu_device != gpu_device or not self.is_server_alive():
-                self.stop_server()
-                # Get context_size and gpu_device from options or use defaults
-                success, error_msg = self.start_server(model_to_use, context_size, use_vision_model, gpu_device, clear_vram_on_run=clear_vram_on_run, show_everything_in_console=show_everything_in_console)
-                if not success:
-                    raise PromptGeneratorStartupError(error_msg, show_everything_in_console=show_everything_in_console)
+        if _current_model != model_to_use or _current_context_size != context_size or _current_gpu_device != gpu_device or not self.is_server_alive():
+            self.stop_server()
+            # Get context_size and gpu_device from options or use defaults
+            success, error_msg = self.start_server(model_to_use, context_size, use_vision_model, gpu_device, clear_vram_on_run=clear_vram_on_run, show_everything_in_console=show_everything_in_console)
+            if not success:
+                raise PromptGeneratorStartupError(error_msg, show_everything_in_console=show_everything_in_console)
 
         # Build the endpoint URL
         full_url = f"http://localhost:{self.get_server_port()}/v1/chat/completions"
 
         # === TOKENIZATION (only for non-cached requests, llama.cpp only) ===
         cached_token_counts = None
-        if show_everything_in_console and not use_ollama:
+        if show_everything_in_console:
             cached_token_counts = self._get_token_counts_parallel(system_prompt, user_content)
 
         # If in vision mode, encode images for the request
         if use_vision_model:
             image_contents = []
-            for idx, img_tensor_batch in enumerate(images):
+            for img_tensor_batch in images:
                 # ComfyUI images are in format (batch, height, width, channels) with values 0-1
                 img_tensor = img_tensor_batch[0]  # Get first image from batch
                 img_np = (img_tensor.cpu().numpy() * 255).astype(np.uint8)
                 pil_image = Image.fromarray(img_np)
 
-                # Resize to ~2 megapixels if larger (to reduce context usage)
-                width, height = pil_image.size
-                total_pixels = width * height
-                max_pixels = 2000000  # 2 megapixels
-
-                if total_pixels > max_pixels:
-                    # Calculate scaling factor to get ~2 megapixels
-                    scale = (max_pixels / total_pixels) ** 0.5
-                    new_width = int(width * scale)
-                    new_height = int(height * scale)
-                    print_pg(f"Resizing image {idx + 1} from {width}x{height} to {new_width}x{new_height} (~2MP)")
-                    pil_image = pil_image.resize((new_width, new_height), Image.Resampling.LANCZOS)
-                else:
-                    print_pg(f"Image {idx + 1} size is {width}x{height}, no resizing needed")
-
-                # Encode to base64
+                # Encode to base64 (already at most 1 MP: _fit_picture)
                 buffered = BytesIO()
                 pil_image.save(buffered, format="PNG")
                 img_base64 = base64.b64encode(buffered.getvalue()).decode('utf-8')
@@ -2195,29 +2210,7 @@ class PromptGenerator:
             user_message = {"role": "user", "content": user_content}
 
         # ================================================================
-        # Ollama generation path
-        # ================================================================
-        if use_ollama:
-            return self._generate_via_ollama(
-                model_to_use=model_to_use,
-                system_prompt=system_prompt,
-                user_message=user_message,
-                user_content=user_content,
-                seed=seed,
-                enable_thinking=enable_thinking,
-                use_model_default_sampling=use_model_default_sampling,
-                show_everything_in_console=show_everything_in_console,
-                stop_server_after=stop_server_after,
-                clear_vram_on_run=clear_vram_on_run,
-                options=options,
-                images=images,
-                context_size=context_size,
-                prompt=prompt,
-                format_as_json=format_as_json,
-            )
-
-        # ================================================================
-        # llama.cpp generation path (existing)
+        # llama.cpp generation path
         # ================================================================
         payload = {
             "messages": [
@@ -2254,127 +2247,171 @@ class PromptGenerator:
                 print_pg(f"{param}:", f"{payload[param]}")
             print_pg("\nSYSTEM PROMPT:\n", f"{system_prompt}")
             print_pg("\nUSER PROMPT:\n", f"{user_content}")
+
+        def grow_thinking_context(reason):
+            nonlocal context_size, context_bumps
+            global _session_thinking_context
+            nxt = _next_thinking_limit(context_size)
+            if not enable_thinking or nxt <= context_size or context_bumps >= _THINKING_BUMPS:
+                return False
+            context_bumps += 1
+            print_pg("Context:", f"{reason} ({context_size}). Retrying at {nxt}.", YELLOW)
+            context_size = nxt
+            _session_thinking_context = nxt
+            self.stop_server()
+            success, error_msg = self.start_server(model_to_use, context_size, use_vision_model, gpu_device, clear_vram_on_run=clear_vram_on_run, show_everything_in_console=show_everything_in_console)
+            if not success:
+                raise PromptGeneratorStartupError(error_msg, show_everything_in_console=show_everything_in_console)
+            print_pg("Context:", f"Using {context_size} for the rest of this session.")
+            return True
+
         try:
-            response = requests.post(
-                full_url,
-                json=payload,
-                timeout=120,
-                stream=True  # Always stream for proper response handling
-            )
+            while True:
+                response = requests.post(
+                    full_url,
+                    json=payload,
+                    timeout=120,
+                    stream=True  # Always stream for proper response handling
+                )
 
-            # Handle 500 server error by restarting server and retrying once
-            if response.status_code == 500:
-                print_pg("Error:", "Server error 500, restarting server and retrying...", RED)
-                self.stop_server()
-                success, error_msg = self.start_server(model_to_use, context_size, use_vision_model, gpu_device, clear_vram_on_run=clear_vram_on_run, show_everything_in_console=show_everything_in_console)
-                if success:
-                    response = requests.post(
-                        full_url,
-                        json=payload,
-                        timeout=120,
-                        stream=True
-                    )
-                else:
-                    raise RuntimeError(error_msg)
+                # Handle 500 server error by restarting server and retrying once
+                if response.status_code == 500:
+                    print_pg("Error:", "Server error 500, restarting server and retrying...", RED)
+                    self.stop_server()
+                    success, error_msg = self.start_server(model_to_use, context_size, use_vision_model, gpu_device, clear_vram_on_run=clear_vram_on_run, show_everything_in_console=show_everything_in_console)
+                    if success:
+                        response = requests.post(
+                            full_url,
+                            json=payload,
+                            timeout=120,
+                            stream=True
+                        )
+                    else:
+                        raise RuntimeError(error_msg)
 
-            response.raise_for_status()
-
-            # Handle streaming response (always streamed now)
-            full_response = ""
-            thinking_content = ""
-            usage_stats = None
-
-            # Streaming output to console in real-time if enabled
-            first_thinking = True
-            first_content = True
-            for line in response.iter_lines():
-                # Check for user interrupt from ComfyUI
-                try:
-                    comfy.model_management.throw_exception_if_processing_interrupted()
-                except Exception:
-                    # Close response and propagate interrupt
+                if response.status_code == 400 and enable_thinking:
+                    body = ""
                     try:
-                        response.close()
+                        body = response.text or ""
                     except Exception:
-                        pass
-                    raise
-                if line:
-                    line = line.decode('utf-8')
-                    if line.startswith('data: '):
-                        data = line[6:]  # Remove 'data: ' prefix
-                        if data == '[DONE]':
-                            break
+                        body = ""
+                    folded = body.lower()
+                    if any(word in folded for word in ("context", "n_ctx", "exceed", "max tokens")):
                         try:
-                            chunk = json.loads(data)
-
-                            # Extract usage if present (usually in final chunk)
-                            if "usage" in chunk:
-                                usage_stats = chunk["usage"]
-
-                            if 'choices' in chunk and len(chunk['choices']) > 0:
-                                delta = chunk['choices'][0].get('delta', {})
-                                # Stream reasoning_content ("thinking")
-                                if 'reasoning_content' in delta:
-                                    reasoning_delta = delta['reasoning_content']
-                                    if reasoning_delta is not None:
-                                        thinking_content += str(reasoning_delta)
-                                        if show_everything_in_console:
-                                            if first_thinking:
-                                                print_pg("\nTHINKING:", "", GREEN)
-                                                first_thinking = False
-                                            print(f"{str(reasoning_delta)}")
-                                # Stream content (final answer)
-                                if 'content' in delta:
-                                    content_delta = delta['content']
-                                    if content_delta is not None:
-                                        full_response += str(content_delta)
-                                        if show_everything_in_console:
-                                            if first_content:
-                                                print_pg("\nRESULT:", "", GREEN)
-                                                first_content = False
-                                            if not format_as_json:
-                                                print(str(content_delta), end="", flush=True)
-                        except json.JSONDecodeError:
+                            response.close()
+                        except Exception:
+                            pass
+                        if grow_thinking_context("Thinking ran out of context"):
                             continue
 
-            if show_everything_in_console:
-                if format_as_json and full_response:
+                response.raise_for_status()
+
+                # Handle streaming response (always streamed now)
+                full_response = ""
+                thinking_content = ""
+                usage_stats = None
+
+                # Streaming output to console in real-time if enabled
+                first_thinking = True
+                first_content = True
+                for line in response.iter_lines():
+                    # Check for user interrupt from ComfyUI
                     try:
-                        parsed = json.loads(full_response)
-                        print(json.dumps(parsed, indent=2))
-                    except json.JSONDecodeError:
-                        print(full_response)
-                print('')  # Final newline after streaming
+                        comfy.model_management.throw_exception_if_processing_interrupted()
+                    except Exception:
+                        # Close response and propagate interrupt
+                        try:
+                            response.close()
+                        except Exception:
+                            pass
+                        raise
+                    if line:
+                        line = line.decode('utf-8')
+                        if line.startswith('data: '):
+                            data = line[6:]  # Remove 'data: ' prefix
+                            if data == '[DONE]':
+                                break
+                            try:
+                                chunk = json.loads(data)
 
-            if not show_everything_in_console:
-                print_pg("Prompt generation complete.")
+                                # Extract usage if present (usually in final chunk)
+                                if "usage" in chunk:
+                                    usage_stats = chunk["usage"]
 
-            # Log token usage if available
-            if show_everything_in_console:
-                if usage_stats:
-                    self.print_token_stats(usage_stats, cached_token_counts, thinking_content, full_response, images)
+                                if 'choices' in chunk and len(chunk['choices']) > 0:
+                                    delta = chunk['choices'][0].get('delta', {})
+                                    # Stream reasoning_content ("thinking")
+                                    if 'reasoning_content' in delta:
+                                        reasoning_delta = delta['reasoning_content']
+                                        if reasoning_delta is not None:
+                                            thinking_content += str(reasoning_delta)
+                                            if show_everything_in_console:
+                                                if first_thinking:
+                                                    print_pg("\nTHINKING:", "", GREEN)
+                                                    first_thinking = False
+                                                print(f"{str(reasoning_delta)}")
+                                    # Stream content (final answer)
+                                    if 'content' in delta:
+                                        content_delta = delta['content']
+                                        if content_delta is not None:
+                                            full_response += str(content_delta)
+                                            if show_everything_in_console:
+                                                if first_content:
+                                                    print_pg("\nRESULT:", "", GREEN)
+                                                    first_content = False
+                                                if not format_as_json:
+                                                    print(str(content_delta), end="", flush=True)
+                            except json.JSONDecodeError:
+                                continue
 
-            if not full_response:
-                # If we received no content, check usage stats to see if we exhausted the context
-                if usage_stats:
-                    total_input = usage_stats.get('prompt_tokens', 0)
-                    total_output = usage_stats.get('completion_tokens', 0)
-                    total_tokens = total_input + total_output
+                if show_everything_in_console:
+                    if format_as_json and full_response:
+                        try:
+                            parsed = json.loads(full_response)
+                            print(json.dumps(parsed, indent=2))
+                        except json.JSONDecodeError:
+                            print(full_response)
+                    print('')  # Final newline after streaming
 
-                    if total_tokens >= context_size:
-                        err_msg = f"Error: Empty response — model likely ran out of context tokens ({total_tokens}/{context_size}). Consider increasing the context size or shortening the prompt."
+                # Log token usage if available
+                if show_everything_in_console:
+                    if usage_stats:
+                        self.print_token_stats(usage_stats, cached_token_counts, thinking_content, full_response, images)
+
+                if enable_thinking and not str(full_response or "").strip():
+                    usage_hit = False
+                    if usage_stats:
+                        total_tokens = int(usage_stats.get("prompt_tokens") or 0) + int(usage_stats.get("completion_tokens") or 0)
+                        usage_hit = total_tokens >= max(1, int(context_size) - 8)
+                    # Only a reported token count at the window edge means the context was filled.
+                    # A missing usage line is not a reason to stop the server and start it again.
+                    ran_out = usage_hit
+                    if ran_out:
+                        try:
+                            response.close()
+                        except Exception:
+                            pass
+                        if grow_thinking_context("Thinking filled the context"):
+                            continue
+                        err_msg = f"Error: Thinking ran out of context ({context_size}). Shorten the prompt or raise Context in Generator options."
                         print_pg(err_msg, RED)
                         return (err_msg,)
 
-                print_pg("Warning: Empty response from server")
-                full_response = prompt
+                if not full_response:
+                    print_pg("Warning: Empty response from server")
+                    full_response = prompt
 
-            # Stop server if requested
-            if stop_server_after:
-                self.stop_server()
+                if enable_thinking:
+                    _session_thinking_context = context_size
 
-            # Echo the input prompt back so the widget displays it on execute.
-            return {"result": (full_response, thinking_content), "ui": {"prompt": [prompt]}}
+                if not show_everything_in_console:
+                    print_pg("Prompt generation complete.")
+
+                # Stop server if requested
+                if stop_server_after:
+                    self.stop_server()
+
+                return (full_response, thinking_content)
 
         except comfy.model_management.InterruptProcessingException:
             # User requested interrupt; ensure response is closed and optionally stop server
@@ -2401,181 +2438,8 @@ class PromptGenerator:
             error_msg = f"Error: {e}"
             print_pg(error_msg, RED)
             if response.status_code == 400:
-                print_pg("Perhaps your query requires a larger context size.\nConsider increasing it using the Generator Options node.", RED)
-                error_msg += "\nConsider increasing context size using Generator Options node."
-            raise RuntimeError(error_msg)
-        finally:
-            # Aggressive post-run cleanup to release VRAM pressure for Comfy pipelines.
-            if clear_vram_on_run:
-                self.flush_vram(unload_models=True)
-
-    # ================================================================
-    # Ollama generation helper
-    # ================================================================
-    def _generate_via_ollama(self, model_to_use, system_prompt, user_message,
-                             user_content, seed, enable_thinking,
-                             use_model_default_sampling, show_everything_in_console,
-                             stop_server_after, clear_vram_on_run, options, images, context_size, prompt,
-                             format_as_json):
-        """Generate text using Ollama's OpenAI-compatible endpoint with streaming."""
-
-        messages = [
-            {"role": "system", "content": system_prompt},
-            user_message,
-        ]
-
-        # Sampling parameters
-        temperature = 0.8
-        top_k = 40
-        top_p = 0.95
-        min_p = 0.05
-        repeat_penalty = 1.0
-        if options and not use_model_default_sampling:
-            temperature = options.get("temperature", temperature)
-            top_k = options.get("top_k", top_k)
-            top_p = options.get("top_p", top_p)
-            min_p = options.get("min_p", min_p)
-            repeat_penalty = options.get("repeat_penalty", repeat_penalty)
-
-        if show_everything_in_console:
-            if not use_model_default_sampling:
-                for name, val in [("seed", seed), ("temperature", temperature),
-                                  ("top_k", top_k), ("top_p", top_p),
-                                  ("min_p", min_p), ("repeat_penalty", repeat_penalty)]:
-                    print_pg(f"{name}:", f"{val}")
-            else:
-                print_pg("Sampling:", "Using model default sampling parameters")
-            print_pg("\nSYSTEM PROMPT:\n", f"{system_prompt}")
-            print_pg("\nUSER PROMPT:\n", f"{user_content}")
-
-        # Call Ollama (streaming)
-        result = ollama_generate_chat(
-            user_config=_preferences_cache,
-            model_name=model_to_use,
-            messages=messages,
-            temperature=temperature,
-            top_k=top_k,
-            top_p=top_p,
-            min_p=min_p,
-            repeat_penalty=repeat_penalty,
-            seed=seed,
-            stream=True,
-            timeout=120,
-            use_model_defaults=use_model_default_sampling,
-            enable_thinking=enable_thinking,
-            format_as_json=format_as_json,
-        )
-
-        # result is (response_obj, error_msg) for streaming
-        if result[1] is not None:
-            print_pg("Error:", f"Ollama error: {result[1]}", RED)
-            return (result[1],)
-
-        response = result[0]
-
-        try:
-            full_response = ""
-            thinking_content = ""
-            usage_stats = None
-            first_thinking = True
-            first_content = True
-
-            for line in response.iter_lines():
-                # Check for user interrupt
-                try:
-                    comfy.model_management.throw_exception_if_processing_interrupted()
-                except Exception:
-                    try:
-                        response.close()
-                    except Exception:
-                        pass
-                    raise
-
-                if line:
-                    line = line.decode('utf-8')
-                    if line.startswith('data: '):
-                        data = line[6:]
-                        if data == '[DONE]':
-                            break
-                        try:
-                            chunk = json.loads(data)
-
-                            if "usage" in chunk:
-                                usage_stats = chunk["usage"]
-
-                            if 'choices' in chunk and len(chunk['choices']) > 0:
-                                delta = chunk['choices'][0].get('delta', {})
-                                if 'reasoning_content' in delta:
-                                    reasoning_delta = delta['reasoning_content']
-                                    if reasoning_delta is not None:
-                                        thinking_content += str(reasoning_delta)
-                                        if show_everything_in_console:
-                                            if first_thinking:
-                                                print_pg("\nTHINKING:", "", GREEN)
-                                                first_thinking = False
-                                            print(f"{str(reasoning_delta)}")
-                                if 'content' in delta:
-                                    content_delta = delta['content']
-                                    if content_delta is not None:
-                                        full_response += str(content_delta)
-                                        if show_everything_in_console:
-                                            if first_content:
-                                                print_pg("\nRESULT:", "", GREEN)
-                                                first_content = False
-                                            if not format_as_json:
-                                                print(str(content_delta), end="", flush=True)
-                        except json.JSONDecodeError:
-                            continue
-
-            if show_everything_in_console:
-                if format_as_json and full_response:
-                    try:
-                        parsed = json.loads(full_response)
-                        print(json.dumps(parsed, indent=2))
-                    except json.JSONDecodeError:
-                        print(full_response)
-                print('')  # Final newline
-
-            if not show_everything_in_console:
-                print_pg("Prompt generation complete (Ollama).")
-
-            if show_everything_in_console and usage_stats:
-                self.print_token_stats(usage_stats, None, thinking_content, full_response, images)
-
-            if not full_response:
-                print_pg("Warning: Empty response from Ollama")
-                full_response = prompt
-
-            # "stop_server_after" → unload all models from Ollama memory immediately
-            # (This overrides the keep_alive duration for this request)
-            if stop_server_after:
-                print_pg("Unloading model from Ollama memory...")
-                ok, msg = ollama_unload_model(_preferences_cache)
-                print_pg(msg, GREEN if ok else RED)
-            else:
-                keep_alive = _preferences_cache.get("ollama_keep_alive", "5m")
-                if keep_alive and str(keep_alive) != "0":
-                    print_pg(f"Model will stay loaded for: {keep_alive}")
-
-            return {"result": (full_response, thinking_content), "ui": {"prompt": [prompt]}}
-
-        except comfy.model_management.InterruptProcessingException:
-            try:
-                response.close()
-            except Exception:
-                pass
-            raise
-        except requests.exceptions.ConnectionError:
-            error_msg = "Error: Lost connection to Ollama during generation."
-            print_pg(error_msg, RED)
-            raise RuntimeError(error_msg)
-        except requests.exceptions.Timeout:
-            error_msg = "Error: Ollama request timed out (>120s)"
-            print_pg(error_msg, RED)
-            raise RuntimeError(error_msg)
-        except Exception as e:
-            error_msg = f"Error (Ollama): {e}"
-            print_pg(error_msg, RED)
+                print_pg("Perhaps your query requires a larger context size.\nConsider increasing it in Generator options.", RED)
+                error_msg += "\nConsider increasing context size in Generator options."
             raise RuntimeError(error_msg)
         finally:
             # Aggressive post-run cleanup to release VRAM pressure for Comfy pipelines.
@@ -2631,12 +2495,59 @@ class PromptGenerator:
         print_pg("TOTAL:", f"{total_input + total_output:>5} tokens", GREEN)
         print_pg("=" * 46, "", GREEN)
 
-    def _generate_via_clip(self, clip, system_prompt, user_content, image, seed, enable_thinking, options, show_everything_in_console, clear_vram_on_run, prompt):
+    def _load_text_encoder(self, name, keep):
+        """Load a native text encoder as a CLIP loader would. The last one stays
+        with the node until a run asks to unload it. Nothing is guessed: a text
+        encoder that can write prompts has to be chosen, on the node or in settings."""
+        preferred = preferred_native_model()
+        name = name.strip() if isinstance(name, str) else ""
+        if name in ("", "(select model)", "(Select Model)") or (name in ("(use default)", "(Use Default)", "(Use Defaults)", "Select Default") and not preferred):
+            message = (
+                "No text encoder selected. Not every file in models/text_encoders can write a prompt. "
+                "Pick one on the node, or set Preferred Native Model in ComfyUI settings (Prompt Manager) "
+                "and leave the node on (use default)."
+            )
+            print_pg("Warning       :", message, YELLOW)
+            raise RuntimeError(message)
+        if name in ("(use default)", "(Use Default)", "(Use Defaults)", "Select Default"):
+            resolved = resolve_native_model(preferred)
+            if not resolved:
+                message = (
+                    f"Preferred Native Model '{preferred}' was not found in models/text_encoders. "
+                    "Pick a text encoder on the node, or choose another one in settings."
+                )
+                print_pg("Warning       :", message, YELLOW)
+                raise RuntimeError(message)
+            name = resolved
+        cached = getattr(self, "_native", None)
+        if cached and cached[0] == name:
+            clip = cached[1]
+        else:
+            path = folder_paths.get_full_path_or_raise("text_encoders", name)
+            print_pg("Text encoder  :", name)
+            clip = comfy.sd.load_clip(ckpt_paths=[path], embedding_directory=folder_paths.get_folder_paths("embeddings"))
+        self._native = (name, clip) if keep else None
+        return clip
+
+    def _split_native_thinking(self, generated_text):
+        """Split a native text-encoder reply the way Generate Text does.
+
+        A closed <think> block becomes the thoughts. The answer is whatever
+        follows </think>. Reasoning cut off before that closer stays in the
+        answer, and the thoughts stay empty.
+        """
+        generated_text = generated_text or ""
+        reasoning, sep, text = generated_text.partition("</think>")
+        if not sep:
+            return generated_text.strip(), ""
+        return text.strip(), reasoning.replace("<think>", "", 1).strip()
+
+    def _generate_via_clip(self, clip, system_prompt, user_content, images, seed, enable_thinking, options, show_everything_in_console, clear_vram_on_run, prompt):
         """Generate text directly through a connected CLIP/text encoder model."""
         print_pg("Backend       :", "CLIP/text encoder")
         print_pg("Thinking mode :", f"{'ON' if enable_thinking else 'OFF'}")
 
-        max_length = 1024
+        max_length = 4096
         if options and options.get("max_length") is not None:
             max_length = int(options["max_length"])
 
@@ -2681,14 +2592,10 @@ class PromptGenerator:
             print_pg("\nSYSTEM PROMPT:\n", f"{system_prompt}")
             print_pg("\nUSER PROMPT:\n", f"{user_content}")
 
+        tokenize_kwargs = {"min_length": 1, "thinking": enable_thinking, "images": images}
         try:
-            # Tokenize with optional image for vision modes.
-            tokenize_kwargs = {"min_length": 1, "thinking": enable_thinking}
-            if image is not None:
-                tokenize_kwargs["image"] = image
-
+            # Tokenize with the pictures, one image each, as core's Generate Text does.
             tokens = clip.tokenize(full_prompt, skip_template=False, **tokenize_kwargs)
-
             generated_ids = clip.generate(
                 tokens,
                 do_sample=do_sample,
@@ -2701,19 +2608,27 @@ class PromptGenerator:
                 presence_penalty=presence_penalty,
                 seed=seed
             )
-
             generated_text = clip.decode(generated_ids)
         except Exception as e:
             print_pg("Error:", f"Error generating with CLIP/text encoder: {e}", RED)
-            raise RuntimeError(f"CLIP/text encoder generation failed: {e}")
+            raise RuntimeError(f"CLIP/text encoder generation failed: {e}") from e
 
-        if not generated_text:
+        if enable_thinking and "</think>" not in (generated_text or ""):
+            raise RuntimeError(f"Thinking was cut off before the answer. Increase Max length above {max_length} and try again.")
+
+        # Same split as Comfy's Generate Text: a finished <think> block is the
+        # thoughts output, and the answer after </think> is the prompt.
+        answer, thoughts = self._split_native_thinking(generated_text)
+
+        if not answer and not thoughts:
             print_pg("Warning:", "Empty response from CLIP/text encoder", RED)
-            generated_text = prompt
+            answer = prompt
 
         if show_everything_in_console:
-            print_pg("\nRESULT:\n", generated_text)
+            if thoughts:
+                print_pg("\nTHINKING:\n", thoughts)
+            print_pg("\nRESULT:\n", answer)
         else:
             print_pg("Prompt generation complete.")
 
-        return {"result": (generated_text, ""), "ui": {"prompt": [prompt]}}
+        return (answer, thoughts)

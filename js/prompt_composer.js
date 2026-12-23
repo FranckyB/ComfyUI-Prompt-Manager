@@ -1,5 +1,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { button, segmented } from "./fbui/controls.js";
+import { ensureKitCss, RADIUS_CARD, ROW_HEIGHT, T, themeNodeElement } from "./fbui/theme.js";
 import { PM_UI_PALETTE as UI } from "./ui_palette.js";
 import { DEFAULT_THUMBNAIL, showInfo, showConfirm } from "./prompt_manager_advanced.js";
 import { showThumbnailBrowser } from "./prompt_browser.js";
@@ -8,6 +10,7 @@ import {
     getComposerEntry,
     flattenComposerLibrary,
     COMPOSER_ENDPOINT_PREFIX,
+    normalizeComposerSubjectType,
     resolveComposerCategoryKey,
 } from "./prompt_composer_common.js";
 
@@ -34,7 +37,6 @@ const MIN_NODE_HEIGHT = 560;
 const HOLD_TO_DRAG_MS = 140;
 const COMPOSER_DRAG_STYLE_ID = "pm-composer-drag-style";
 const THUMB_BASE_WIDTH = 128;
-const COMPOSER_BACKUP_BROWSER_DIR = "/mnt/Neuralnet/ComfyUI/user/default/prompt_backups";
 const DEFAULT_THUMB_ZOOM = 1.0;
 const RESET_THUMB_ZOOM = 1.0;
 const MIN_THUMB_ZOOM = 0.75;
@@ -346,12 +348,6 @@ function getComposerExportData(node) {
         : { __meta__: { schema_version: 2, storage: "type_files" }, _types_: {} };
 }
 
-function normalizeComposerFilename(name, fallback = "prompt_composer_data.json") {
-    const trimmed = String(name || "").trim();
-    if (!trimmed) return fallback;
-    return trimmed.toLowerCase().endsWith(".json") ? trimmed : `${trimmed}.json`;
-}
-
 function buildComposerExportTimestamp(date = new Date()) {
     const pad = (value) => String(value).padStart(2, "0");
     const year = pad(Number(date?.getFullYear?.() || 0) % 100);
@@ -361,535 +357,6 @@ function buildComposerExportTimestamp(date = new Date()) {
     const minutes = pad(date?.getMinutes?.() || 0);
     const seconds = pad(date?.getSeconds?.() || 0);
     return `${year}.${month}.${day}_${hours}.${minutes}.${seconds}`;
-}
-
-function joinComposerBrowserPath(base, leaf) {
-    if (!base || !leaf) return leaf || base || "";
-    const cleanBase = String(base).replace(/[\\/]+$/, "");
-    const cleanLeaf = String(leaf).replace(/^[\\/]+/, "");
-    return `${cleanBase}/${cleanLeaf}`;
-}
-
-function composerBrowserBasename(path) {
-    const normalized = String(path || "").replace(/\\/g, "/");
-    const idx = normalized.lastIndexOf("/");
-    return idx >= 0 ? normalized.slice(idx + 1) : normalized;
-}
-
-async function fetchComposerBrowserListing(path = "") {
-    const params = new URLSearchParams();
-    if (path) params.set("path", path);
-    params.set("kind", "json");
-    const query = params.toString();
-    const response = await fetch(`/prompt-extractor/path-browser/list${query ? `?${query}` : ""}`);
-    if (!response.ok) {
-        let message = `Request failed (${response.status})`;
-        try {
-            const err = await response.json();
-            if (err?.error) message = err.error;
-        } catch {
-            // ignore
-        }
-        throw new Error(message);
-    }
-    return await response.json();
-}
-
-async function requestComposerFilename(defaultValue = "prompt_composer_data.json") {
-    return await new Promise((resolve) => {
-        const overlay = document.createElement("div");
-        overlay.style.cssText = `
-            position: fixed;
-            inset: 0;
-            background: rgba(0,0,0,0.7);
-            z-index: 9999;
-        `;
-
-        const dialog = document.createElement("div");
-        dialog.style.cssText = `
-            position: fixed;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            width: min(520px, calc(100vw - 48px));
-            background: ${UI.panel || "hsl(216 11% 15%)"};
-            border: 1px solid ${UI.panelBorder || "hsl(216 20% 65% / 0.24)"};
-            border-radius: 10px;
-            padding: 18px 20px;
-            box-shadow: 0 10px 32px rgba(0,0,0,0.45);
-            color: ${UI.textPrimary || "hsl(0 0% 87%)"};
-            z-index: 10000;
-            box-sizing: border-box;
-        `;
-
-        dialog.innerHTML = `
-            <div style="font-size: 16px; font-weight: 700; margin-bottom: 10px;">Save Prompt Composer JSON</div>
-            <div style="color: ${UI.textMuted || "hsl(0 0% 67%)"}; line-height: 1.45; margin-bottom: 12px;">
-                Choose a filename for the exported Prompt Composer library.
-            </div>
-            <input class="filename-input" type="text" value="${String(defaultValue || "prompt_composer_data.json").replace(/"/g, "&quot;")}" style="width: 100%; height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid ${UI.inputBorder || "hsl(218 10% 41%)"}; background: ${UI.inputBg || "hsl(220 15% 10%)"}; color: ${UI.textPrimary || "hsl(0 0% 87%)"}; box-sizing: border-box; margin-bottom: 16px;" />
-            <div style="display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap;">
-                <button class="cancel-btn" style="padding: 7px 12px; background: ${UI.buttonBg || "hsl(219 16% 18%)"}; color: ${UI.textPrimary || "hsl(0 0% 87%)"}; border: 1px solid ${UI.inputBorder || "hsl(218 10% 41%)"}; border-radius: 7px; cursor: pointer;">Cancel</button>
-                <button class="save-btn" style="padding: 7px 12px; background: ${UI.accentSoft || "hsl(208 73% 57% / 0.16)"}; color: #dbeafe; border: 1px solid ${UI.accentBorder || "hsl(208 73% 57% / 0.65)"}; border-radius: 7px; cursor: pointer;">Save</button>
-            </div>
-        `;
-
-        const input = dialog.querySelector(".filename-input");
-
-        const cleanup = () => {
-            overlay.parentNode?.removeChild(overlay);
-            dialog.parentNode?.removeChild(dialog);
-            document.removeEventListener("keydown", onKeyDown, true);
-        };
-
-        const finish = (value) => {
-            cleanup();
-            resolve(value);
-        };
-
-        const onKeyDown = (event) => {
-            if (event.key === "Escape") {
-                finish(null);
-            } else if (event.key === "Enter") {
-                event.preventDefault();
-                finish(normalizeComposerFilename(input?.value, defaultValue));
-            }
-        };
-
-        dialog.querySelector(".cancel-btn").onclick = () => finish(null);
-        dialog.querySelector(".save-btn").onclick = () => finish(normalizeComposerFilename(input?.value, defaultValue));
-        overlay.onclick = () => finish(null);
-
-        document.body.appendChild(overlay);
-        document.body.appendChild(dialog);
-        document.addEventListener("keydown", onKeyDown, true);
-        input?.focus();
-        input?.select();
-    });
-}
-
-async function selectComposerSaveTarget(defaultValue = "prompt_composer_data.json") {
-    if (window.showSaveFilePicker) {
-        try {
-            const handle = await window.showSaveFilePicker({
-                suggestedName: normalizeComposerFilename(defaultValue, "prompt_composer_data.json"),
-                types: [{
-                    description: "JSON Files",
-                    accept: { "application/json": [".json"] },
-                }],
-            });
-            if (!handle) return null;
-            return { mode: "handle", handle };
-        } catch (err) {
-            if (err?.name === "AbortError") return null;
-            console.warn("[PromptComposer] Save picker failed, trying directory picker:", err);
-        }
-    }
-
-    if (window.showDirectoryPicker) {
-        try {
-            const directoryHandle = await window.showDirectoryPicker();
-            if (!directoryHandle) return null;
-            const filename = await requestComposerFilename(defaultValue);
-            if (!filename) return null;
-            const handle = await directoryHandle.getFileHandle(filename, { create: true });
-            return { mode: "handle", handle };
-        } catch (err) {
-            if (err?.name === "AbortError") return null;
-            console.warn("[PromptComposer] Directory picker failed, falling back to download:", err);
-        }
-    }
-
-    const filename = await requestComposerFilename(defaultValue);
-    if (!filename) return null;
-    return { mode: "download", filename };
-}
-
-async function loadComposerLibraryFile(filePath) {
-    const response = await api.fetchApi(`${COMPOSER_ENDPOINT_PREFIX}/load-prompts-file`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: filePath }),
-    });
-    const result = await response.json();
-    if (!response.ok || !result?.success) {
-        throw new Error(result?.error || "Failed to load JSON file.");
-    }
-    return result.data;
-}
-
-async function showComposerJsonBrowser({
-    mode = "save",
-    title = "Save Prompt Composer JSON",
-    confirmLabel = "Save Here",
-    defaultFilename = "prompt_composer_data.json",
-} = {}) {
-    return await new Promise((resolve) => {
-        const preferredStartDir = COMPOSER_BACKUP_BROWSER_DIR;
-        const isSaveMode = mode === "save";
-        let currentDir = "";
-        let currentParent = null;
-        let roots = [];
-        let currentFiles = [];
-        let currentDirs = [];
-        let selectedFilePath = "";
-
-        const overlay = document.createElement("div");
-        overlay.style.cssText = `
-            position: fixed;
-            inset: 0;
-            background: rgba(0,0,0,0.74);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            z-index: 10000;
-        `;
-
-        const dialog = document.createElement("div");
-        dialog.style.cssText = `
-            background: #17191d;
-            border: 1px solid rgba(255,255,255,0.08);
-            border-radius: 4px;
-            width: min(920px, calc(100vw - 48px));
-            height: min(700px, calc(100vh - 48px));
-            display: flex;
-            flex-direction: column;
-            overflow: hidden;
-            box-shadow: 0 18px 42px rgba(0,0,0,0.48);
-        `;
-
-        const header = document.createElement("div");
-        header.style.cssText = `
-            padding: 10px 14px 8px 14px;
-            border-bottom: 1px solid rgba(255,255,255,0.1);
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        `;
-
-        const topRow = document.createElement("div");
-        topRow.style.cssText = "display:flex; justify-content:space-between; align-items:center; gap:12px;";
-        topRow.innerHTML = `
-            <h3 style="margin:0; color:#e5e7eb; font-size:16px; font-weight:600; letter-spacing:0.01em;">${title}</h3>
-            <button class="close-btn" style="background:none; border:none; color:#8b9098; font-size:22px; cursor:pointer; padding:0; width:28px; height:28px;">×</button>
-        `;
-        header.appendChild(topRow);
-
-        const navRow = document.createElement("div");
-        navRow.style.cssText = "display:flex; gap:6px; align-items:center; flex-wrap:nowrap;";
-        const makeNavButton = (label) => {
-            const button = document.createElement("button");
-            button.type = "button";
-            button.textContent = label;
-            button.style.cssText = "background:#23262b; border:1px solid rgba(255,255,255,0.08); border-radius:3px; color:#cfd5de; min-width:28px; height:28px; padding:0 8px; cursor:pointer; font-size:13px;";
-            button.onmouseover = () => { button.style.background = "#2a2e34"; };
-            button.onmouseout = () => { button.style.background = "#23262b"; };
-            return button;
-        };
-        const upBtn = makeNavButton("◀");
-        const refreshBtn = makeNavButton("↻");
-        const inputBtn = makeNavButton("In");
-        const outputBtn = makeNavButton("Out");
-        const homeBtn = makeNavButton("Home");
-        const pathInput = document.createElement("input");
-        pathInput.type = "text";
-        pathInput.placeholder = "Paste folder path and press Enter";
-        pathInput.style.cssText = "flex:1; min-width:240px; height:30px; font-size:14px; color:#e5e7eb; background:#111317; border:1px solid rgba(255,255,255,0.08); border-radius:3px; padding:0 10px; box-sizing:border-box;";
-        navRow.appendChild(upBtn);
-        navRow.appendChild(refreshBtn);
-        navRow.appendChild(inputBtn);
-        navRow.appendChild(outputBtn);
-        navRow.appendChild(homeBtn);
-        navRow.appendChild(pathInput);
-        header.appendChild(navRow);
-
-        const body = document.createElement("div");
-        body.style.cssText = "flex:1; min-height:0; overflow:hidden; padding:10px 14px 0 14px; display:flex; flex-direction:column; gap:0;";
-        const listHeader = document.createElement("div");
-        listHeader.textContent = "Name";
-        listHeader.style.cssText = "height:30px; display:flex; align-items:center; padding:0 12px; background:#212121; color:#d7dbe1; font-size:14px; border:1px solid rgba(255,255,255,0.08); border-bottom:none; box-sizing:border-box;";
-        const listing = document.createElement("div");
-        listing.style.cssText = "flex:1; min-height:0; overflow:auto; display:flex; flex-direction:column; gap:0; background:#17191d; border:1px solid rgba(255,255,255,0.08);";
-        body.appendChild(listHeader);
-        body.appendChild(listing);
-
-        const footer = document.createElement("div");
-        footer.style.cssText = `
-            padding: 10px 14px 14px 14px;
-            border-top: 1px solid rgba(255,255,255,0.1);
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-        `;
-        const filenameRow = document.createElement("div");
-        filenameRow.style.cssText = "display:flex; align-items:center; gap:10px;";
-        const filenameLabel = document.createElement("span");
-        filenameLabel.textContent = "Name:";
-        filenameLabel.style.cssText = "font-size:14px; color:#d7dbe1; min-width:48px;";
-        const filenameInput = document.createElement("input");
-        filenameInput.type = "text";
-        filenameInput.value = isSaveMode ? normalizeComposerFilename(defaultFilename, "prompt_composer_data.json") : "";
-        filenameInput.readOnly = !isSaveMode;
-        filenameInput.style.cssText = "flex:1; height:32px; padding:0 10px; border-radius:3px; border:1px solid rgba(255,255,255,0.08); background:#111317; color:#e5e7eb; box-sizing:border-box;";
-        filenameRow.appendChild(filenameLabel);
-        filenameRow.appendChild(filenameInput);
-        footer.appendChild(filenameRow);
-
-        const footerButtons = document.createElement("div");
-        footerButtons.style.cssText = "display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap;";
-        const cancelBtn = document.createElement("button");
-        cancelBtn.type = "button";
-        cancelBtn.textContent = "Cancel";
-        cancelBtn.style.cssText = "padding:7px 12px; background:#2a2f36; color:#e5e7eb; border:1px solid rgba(255,255,255,0.14); border-radius:7px; cursor:pointer;";
-        const saveBtn = document.createElement("button");
-        saveBtn.type = "button";
-        saveBtn.textContent = confirmLabel;
-        saveBtn.style.cssText = "padding:7px 12px; background:#23262b; color:#e5e7eb; border:1px solid rgba(255,255,255,0.14); border-radius:3px; cursor:pointer;";
-        footerButtons.appendChild(cancelBtn);
-        footerButtons.appendChild(saveBtn);
-        footer.appendChild(footerButtons);
-
-        dialog.appendChild(header);
-        dialog.appendChild(body);
-        dialog.appendChild(footer);
-        overlay.appendChild(dialog);
-
-        const cleanup = () => {
-            overlay.parentNode?.removeChild(overlay);
-            document.removeEventListener("keydown", onKeyDown, true);
-        };
-
-        const finish = (value) => {
-            cleanup();
-            resolve(value);
-        };
-
-        const renderListing = () => {
-            listing.innerHTML = "";
-            pathInput.value = currentDir || "";
-            upBtn.disabled = !currentParent;
-            upBtn.style.opacity = currentParent ? "1" : "0.45";
-
-            if (!currentDir && !roots.length) {
-                const empty = document.createElement("div");
-                empty.textContent = "No locations available.";
-                empty.style.cssText = "text-align:center; padding:40px; color:#888;";
-                listing.appendChild(empty);
-                return;
-            }
-
-            if (!currentDir && roots.length) {
-                roots.forEach((rootPath) => {
-                    const item = document.createElement("button");
-                    item.type = "button";
-                    item.textContent = rootPath;
-                    item.style.cssText = "text-align:left; min-height:38px; padding:0 12px; background:#17191d; color:#dce6f2; border:none; border-bottom:1px solid rgba(255,255,255,0.06); cursor:pointer;";
-                    item.onmouseover = () => { item.style.background = "#1f2937"; };
-                    item.onmouseout = () => { item.style.background = "#17191d"; };
-                    item.onclick = async () => {
-                        currentDir = rootPath;
-                        await loadListing(rootPath);
-                    };
-                    listing.appendChild(item);
-                });
-                return;
-            }
-
-            if (!currentDirs.length && !currentFiles.length) {
-                const empty = document.createElement("div");
-                empty.textContent = "This folder is empty";
-                empty.style.cssText = "padding:12px; color:#6b7280; font-size:14px; border-bottom:1px solid rgba(255,255,255,0.04);";
-                listing.appendChild(empty);
-                return;
-            }
-
-            currentDirs.forEach((dir) => {
-                const item = document.createElement("button");
-                item.type = "button";
-                item.textContent = dir.name;
-                item.style.cssText = "text-align:left; min-height:40px; padding:0 12px; background:#17191d; color:#dce6f2; border:none; border-bottom:1px solid rgba(255,255,255,0.06); cursor:pointer;";
-                item.onmouseover = () => { item.style.background = "#1d344d"; };
-                item.onmouseout = () => { item.style.background = "#17191d"; };
-                item.onclick = async () => {
-                    currentDir = dir.path;
-                    selectedFilePath = "";
-                    if (!isSaveMode) {
-                        filenameInput.value = "";
-                    }
-                    await loadListing(dir.path);
-                };
-                listing.appendChild(item);
-            });
-
-            currentFiles.forEach((file) => {
-                const item = document.createElement("button");
-                item.type = "button";
-                item.textContent = file.name;
-                item.style.cssText = "text-align:left; min-height:40px; padding:0 12px; background:#17191d; color:#dbeafe; border:none; border-bottom:1px solid rgba(255,255,255,0.06); cursor:pointer;";
-                item.onmouseover = () => { item.style.background = "#125d90"; };
-                item.onmouseout = () => { item.style.background = "#17191d"; };
-                item.onclick = () => {
-                    selectedFilePath = file.path || joinComposerBrowserPath(currentDir, file.name);
-                    filenameInput.value = file.name;
-                    item.style.background = "#125d90";
-                };
-                item.ondblclick = async () => {
-                    selectedFilePath = file.path || joinComposerBrowserPath(currentDir, file.name);
-                    filenameInput.value = file.name;
-                    await confirmSelection();
-                };
-                listing.appendChild(item);
-            });
-        };
-
-        const loadListing = async (targetPath = currentDir) => {
-            listing.innerHTML = '<div style="text-align:center; padding:40px; color:#888;">Loading...</div>';
-            try {
-                let data = await fetchComposerBrowserListing(targetPath || "");
-                if (data.mode === "roots") {
-                    roots = Array.isArray(data.roots) ? data.roots : [];
-                    if (!targetPath) {
-                        currentDir = roots[0] || "";
-                        if (currentDir) {
-                            data = await fetchComposerBrowserListing(currentDir);
-                        } else {
-                            currentParent = null;
-                            currentDirs = [];
-                            currentFiles = [];
-                            renderListing();
-                            return;
-                        }
-                    }
-                }
-
-                currentDir = data.current_path || currentDir || targetPath || "";
-                currentParent = data.parent_path || null;
-                roots = Array.isArray(data.roots) ? data.roots : roots;
-                currentDirs = Array.isArray(data.dirs) ? data.dirs : [];
-                currentFiles = Array.isArray(data.files) ? data.files : [];
-                renderListing();
-                return true;
-            } catch (error) {
-                console.error("[PromptComposer] Error loading save browser listing:", error);
-                listing.innerHTML = `<div style="text-align:center; padding:40px; color:rgba(220,53,69,0.9);">${String(error?.message || "Error loading folders")}</div>`;
-                return false;
-            }
-        };
-
-        const confirmSelection = async () => {
-            if (!isSaveMode) {
-                if (!selectedFilePath) {
-                    await showInfo("Open Failed", "Choose a JSON file first.");
-                    return;
-                }
-                finish(selectedFilePath);
-                return;
-            }
-
-            const filename = normalizeComposerFilename(filenameInput.value, defaultFilename);
-            if (!currentDir) {
-                await showInfo("Save Failed", "Choose a target folder first.");
-                return;
-            }
-            if (!filename) {
-                await showInfo("Save Failed", "Enter a filename first.");
-                return;
-            }
-            const existing = currentFiles.some((file) => String(file?.name || "").trim().toLowerCase() === filename.toLowerCase());
-            if (existing) {
-                const overwrite = await showConfirm(
-                    "Overwrite JSON",
-                    `A file named "${filename}" already exists in this folder. Overwrite it?`,
-                    "Overwrite",
-                    "rgba(56, 130, 246, 0.96)"
-                );
-                if (!overwrite) {
-                    return;
-                }
-            }
-            finish(joinComposerBrowserPath(currentDir, filename));
-        };
-
-        const onKeyDown = async (event) => {
-            if (event.key === "Escape") {
-                finish(null);
-            } else if (event.key === "Enter" && document.activeElement === pathInput) {
-                event.preventDefault();
-                const next = pathInput.value.trim();
-                if (next) {
-                    currentDir = next;
-                    await loadListing(next);
-                }
-            } else if (event.key === "Enter" && (document.activeElement === filenameInput || !isSaveMode)) {
-                event.preventDefault();
-                await confirmSelection();
-            }
-        };
-
-        topRow.querySelector(".close-btn").onclick = () => finish(null);
-        cancelBtn.onclick = () => finish(null);
-        saveBtn.onclick = async () => {
-            await confirmSelection();
-        };
-        overlay.onclick = (event) => {
-            if (event.target === overlay) finish(null);
-        };
-        upBtn.onclick = async () => {
-            if (!currentParent) return;
-            currentDir = currentParent;
-            selectedFilePath = "";
-            if (!isSaveMode) {
-                filenameInput.value = "";
-            }
-            await loadListing(currentDir);
-        };
-        refreshBtn.onclick = async () => {
-            await loadListing(currentDir);
-        };
-        inputBtn.onclick = async () => {
-            const inputRoot = Array.isArray(roots) ? roots[0] : "";
-            if (!inputRoot) return;
-            currentDir = inputRoot;
-            selectedFilePath = "";
-            if (!isSaveMode) {
-                filenameInput.value = "";
-            }
-            await loadListing(currentDir);
-        };
-        outputBtn.onclick = async () => {
-            const outputRoot = Array.isArray(roots) ? roots[1] : "";
-            if (!outputRoot) return;
-            currentDir = outputRoot;
-            selectedFilePath = "";
-            if (!isSaveMode) {
-                filenameInput.value = "";
-            }
-            await loadListing(currentDir);
-        };
-        homeBtn.onclick = async () => {
-            currentDir = COMPOSER_BACKUP_BROWSER_DIR;
-            selectedFilePath = "";
-            if (!isSaveMode) {
-                filenameInput.value = "";
-            }
-            await loadListing(currentDir);
-        };
-
-        document.body.appendChild(overlay);
-        document.addEventListener("keydown", onKeyDown, true);
-        void (async () => {
-            const loadedPreferred = await loadListing(preferredStartDir);
-            if (!loadedPreferred) {
-                await loadListing("");
-            }
-        })();
-        if (isSaveMode) {
-            filenameInput.focus();
-            filenameInput.select();
-        } else {
-            pathInput.focus();
-        }
-    });
 }
 
 function findExistingComposerCategoryName(promptsData, category) {
@@ -1456,8 +923,9 @@ function ensureComposerDragStyles() {
 
 .pm-composer-zoom-row {
     position: absolute;
-    right: 2px;
-    bottom: 2px;
+    /* Inside the canvas well's bottom-right corner, off its rounded trim. */
+    right: 4px;
+    bottom: 4px;
     display: flex;
     align-items: center;
     padding: 1px 3px;
@@ -1529,7 +997,7 @@ function clampSubjectNumber(value, fallback = SUBJECT_MIN) {
 }
 
 function padSubjectNumber(value) {
-    if (clampSubjectNumber(value) === SUBJECT_NONE) return "NS";
+    if (clampSubjectNumber(value) === SUBJECT_NONE) return "Mod";
     return String(clampSubjectNumber(value)).padStart(2, "0");
 }
 
@@ -1678,7 +1146,7 @@ function getCategoryPromptType(node, category) {
 function getCategorySubjectType(node, category) {
     const resolvedCategory = resolveComposerCategoryKey(node?.prompts || {}, category);
     const raw = node?.prompts?.[resolvedCategory]?._subject_type_;
-    return String(raw || "").trim().toLowerCase();
+    return normalizeComposerSubjectType(raw);
 }
 
 function categoryShouldBeNonSubject(node, category) {
@@ -2031,51 +1499,39 @@ function ensureHiddenComposerWidgets(node) {
 function ensureComposerUi(node) {
     if (node._composerUiAttached) return;
     ensureComposerDragStyles();
+    // The kit sheet, since the mode segments and the JSON buttons are kit parts.
+    ensureKitCss();
 
     const root = document.createElement("div");
+    // The kit's card ground: every FB node's face sits on this panel, so the
+    // inputs, the modes, the canvas and the JSON bar are read as one surface.
+    root.className = "fbui-body";
+    themeNodeElement(node, root);
     root.style.cssText = `
         display: flex;
         flex-direction: column;
-        width: 100%;
-        height: 100%;
-        min-height: 0;
-        box-sizing: border-box;
         margin-top: -6px;
-        padding: 0;
-        overflow: hidden;
-        position: relative;
     `;
 
     const switchRow = document.createElement("div");
     switchRow.style.cssText = `
         display: flex;
         align-items: center;
-        justify-content: space-between;
         gap: 8px;
-        min-height: 22px;
         margin: 0 0 5px 0;
-        padding: 0 8px;
-        border: 1px solid rgba(78, 90, 108, 0.72);
-        border-radius: 10px;
-        background: rgba(34, 39, 48, 0.98);
-        box-sizing: border-box;
         flex: 0 0 auto;
     `;
+    // The Inputs caption says these three switches are what the connected
+    // inputs do.
     const secondarySwitchRow = document.createElement("div");
     secondarySwitchRow.style.cssText = `
         display: flex;
         align-items: center;
-        justify-content: space-between;
         gap: 8px;
-        min-height: 22px;
+        min-height: ${ROW_HEIGHT}px;
         margin: 0 0 5px 0;
-        padding: 0 8px;
-        border: 1px solid rgb(53, 118, 220);
-        border-radius: 4px;
-        background: rgb(32, 49, 74);
         box-sizing: border-box;
         flex: 0 0 auto;
-        transition: background 0.15s ease;
     `;
 
     const lockNotice = document.createElement("div");
@@ -2093,88 +1549,8 @@ function ensureComposerUi(node) {
     `;
     lockNotice.textContent = "Sync follows connected manager_data for card state only. Prompt selects incoming prompt or saved manager_data prompt, and LoRA adds the saved extra manager_data LoRAs.";
 
-    const createInlineSwitch = ({ title, leftLabel, rightLabel, getValue, onToggle, isRightActive, isDisabled = null }) => {
-        const group = document.createElement("div");
-        group.style.cssText = `
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 8px;
-            min-width: 0;
-            flex: 1 1 0;
-        `;
-        group.title = title;
-
-        const left = document.createElement("span");
-        left.textContent = leftLabel;
-        left.style.cssText = "font-size: 14px; color: #b9c2ce; white-space: nowrap; user-select: none;";
-
-        const button = document.createElement("button");
-        button.type = "button";
-        button.style.cssText = `
-            position: relative;
-            width: 34px;
-            height: 18px;
-            border: 1px solid rgba(116, 131, 154, 0.7);
-            border-radius: 999px;
-            background: transparent;
-            cursor: pointer;
-            padding: 0;
-            flex: 0 0 auto;
-        `;
-
-        const knob = document.createElement("span");
-        knob.style.cssText = `
-            position: absolute;
-            top: 1px;
-            left: 1px;
-            width: 14px;
-            height: 14px;
-            border-radius: 50%;
-            background: #f3f4f6;
-            transition: transform 0.16s ease, background 0.16s ease;
-            pointer-events: none;
-        `;
-        button.appendChild(knob);
-
-        const right = document.createElement("span");
-        right.textContent = rightLabel;
-        right.style.cssText = "font-size: 14px; color: #b9c2ce; white-space: nowrap; user-select: none;";
-
-        const sync = () => {
-            const current = getValue();
-            const active = typeof isRightActive === "function" ? !!isRightActive(current) : false;
-            const disabled = typeof isDisabled === "function" ? !!isDisabled() : false;
-            button.dataset.active = active ? "1" : "0";
-            button.style.background = active ? "#2f6f92" : "transparent";
-            knob.style.transform = active ? "translateX(16px)" : "translateX(0)";
-            left.style.color = active ? "#8d97a5" : "#f3f4f6";
-            right.style.color = active ? "#f3f4f6" : "#8d97a5";
-            button.disabled = disabled;
-            button.style.opacity = disabled ? "0.45" : "1";
-            button.style.cursor = disabled ? "default" : "pointer";
-            group.style.opacity = disabled ? "0.72" : "1";
-        };
-
-        button.onclick = (evt) => {
-            evt.preventDefault();
-            evt.stopPropagation();
-            if (typeof isDisabled === "function" && isDisabled()) {
-                sync();
-                return;
-            }
-            onToggle(getValue());
-            sync();
-            node._composerUiRender?.();
-        };
-
-        group.appendChild(left);
-        group.appendChild(button);
-        group.appendChild(right);
-        return { group, sync };
-    };
-
-    const createLabeledToggle = ({ title, label, getValue, onToggle, isActive, isDisabled = null, activeBackground = "#2f6f92", activeLabelColor = "#f3f4f6", inactiveLabelColor = "#8fb0c6", defaultLabelColor = "#d7edf8" }) => {
+    // A row-2 switch: the pill turns red while it overrides a connected input.
+    const createLabeledToggle = ({ title, label, getValue, onToggle, isActive, activeBackground = "#8a2f3b", activeLabelColor = "#f3f4f6", inactiveLabelColor = "#8fb0c6", defaultLabelColor = "#d7edf8" }) => {
         const group = document.createElement("div");
         group.style.cssText = `
             display: flex;
@@ -2190,9 +1566,9 @@ function ensureComposerUi(node) {
         text.textContent = label;
         text.style.cssText = `font-size: 14px; color: ${defaultLabelColor}; white-space: nowrap; user-select: none;`;
 
-        const button = document.createElement("button");
-        button.type = "button";
-        button.style.cssText = `
+        const pill = document.createElement("button");
+        pill.type = "button";
+        pill.style.cssText = `
             position: relative;
             width: 34px;
             height: 18px;
@@ -2216,109 +1592,63 @@ function ensureComposerUi(node) {
             transition: transform 0.16s ease, background 0.16s ease;
             pointer-events: none;
         `;
-        button.appendChild(knob);
+        pill.appendChild(knob);
 
         const sync = () => {
             const current = getValue();
             const active = typeof isActive === "function" ? !!isActive(current) : false;
-            const disabled = typeof isDisabled === "function" ? !!isDisabled() : false;
-            button.dataset.active = active ? "1" : "0";
-            button.style.background = active ? activeBackground : "transparent";
+            pill.dataset.active = active ? "1" : "0";
+            pill.style.background = active ? activeBackground : "transparent";
             knob.style.transform = active ? "translateX(16px)" : "translateX(0)";
             text.style.color = active ? activeLabelColor : inactiveLabelColor;
-            button.disabled = disabled;
-            button.style.opacity = disabled ? "0.45" : "1";
-            button.style.cursor = disabled ? "default" : "pointer";
-            group.style.opacity = disabled ? "0.72" : "1";
         };
 
-        button.onclick = (evt) => {
+        pill.onclick = (evt) => {
             evt.preventDefault();
             evt.stopPropagation();
-            if (typeof isDisabled === "function" && isDisabled()) {
-                sync();
-                return;
-            }
             onToggle(getValue());
             sync();
             node._composerUiRender?.();
         };
 
         group.appendChild(text);
-        group.appendChild(button);
+        group.appendChild(pill);
         return { group, sync };
     };
 
-    const createModeBadge = ({ title, label, active = true }) => {
-        const group = document.createElement("div");
-        group.style.cssText = `
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 8px;
-            min-width: 0;
-            flex: 1 1 0;
-        `;
-        group.title = title;
-
-        const text = document.createElement("span");
-        text.textContent = label;
-        text.style.cssText = `font-size: 14px; color: ${active ? "#f3f4f6" : "#8fb0c6"}; white-space: nowrap; user-select: none;`;
-
-        const button = document.createElement("button");
-        button.type = "button";
-        button.disabled = true;
-        button.style.cssText = `
-            position: relative;
-            width: 34px;
-            height: 18px;
-            border: 1px solid rgba(116, 131, 154, 0.7);
-            border-radius: 999px;
-            background: ${active ? "#2f6f92" : "transparent"};
-            cursor: default;
-            padding: 0;
-            flex: 0 0 auto;
-            opacity: 1;
-        `;
-
-        const knob = document.createElement("span");
-        knob.style.cssText = `
-            position: absolute;
-            top: 1px;
-            left: 1px;
-            width: 14px;
-            height: 14px;
-            border-radius: 50%;
-            background: #f3f4f6;
-            transform: ${active ? "translateX(16px)" : "translateX(0)"};
-            pointer-events: none;
-        `;
-        button.appendChild(knob);
-        group.appendChild(text);
-        group.appendChild(button);
-        return { group, sync: () => {} };
+    // The three mode pairs as segment controls: both words show and the lit one
+    // is the current value, so a click on either word sets it (Save Image+'s
+    // Save / Review row).
+    const modeChoice = ({ title, pairs, read, write }) => {
+        const seg = segmented(pairs.map(([value, label]) => ({ value, label, title })), {
+            onPick: (value) => {
+                write(value);
+                seg.set(value);
+                node._composerUiRender?.();
+            },
+        });
+        seg.root.style.flex = "1 1 0";
+        seg.root.style.minWidth = "0";
+        return { group: seg.root, sync: () => seg.set(read()) };
     };
 
-    const formatSwitch = createLabeledToggle({
-        title: "Switch Prompt output between text and JSON",
-        label: "JSON",
-        getValue: () => readOutputFormat(node),
-        onToggle: (current) => writeOutputFormat(node, current === "json" ? "text" : "json"),
-        isActive: (current) => current === "json",
+    const formatSwitch = modeChoice({
+        title: "Output the composed prompt as plain text, or as a JSON object",
+        pairs: [["text", "Text"], ["json", "JSON"]],
+        read: () => readOutputFormat(node),
+        write: (value) => writeOutputFormat(node, value),
     });
-    const positionSwitch = createLabeledToggle({
-        title: "Switch whether composed parts go before or after the selected prompt source",
-        label: "After",
-        getValue: () => readComposePosition(node),
-        onToggle: (current) => writeComposePosition(node, current === "after" ? "before" : "after"),
-        isActive: (current) => current === "after",
+    const positionSwitch = modeChoice({
+        title: "Put the composed parts before or after the selected prompt source",
+        pairs: [["before", "Before"], ["after", "After"]],
+        read: () => readComposePosition(node),
+        write: (value) => writeComposePosition(node, value),
     });
-    const generationModeSwitch = createLabeledToggle({
-        title: "Switch whether Prompt Composer uses Image or Video LoRAs",
-        label: "Video",
-        getValue: () => readGenerationMode(node),
-        onToggle: (current) => writeGenerationMode(node, current === "video" ? "image" : "video"),
-        isActive: (current) => current === "video",
+    const generationModeSwitch = modeChoice({
+        title: "Use the Image LoRAs, or the Video LoRAs",
+        pairs: [["image", "Image"], ["video", "Video"]],
+        read: () => readGenerationMode(node),
+        write: (value) => writeGenerationMode(node, value),
     });
     const recipeSyncSwitch = createLabeledToggle({
         title: "When enabled, execute clears local card edits and reloads the Prompt Composer state from connected manager_data",
@@ -2332,7 +1662,6 @@ function ensureComposerUi(node) {
             }
         },
         isActive: (current) => current === "sync",
-        activeBackground: "#8a2f3b",
     });
     const inputPromptSwitch = createLabeledToggle({
         title: "When enabled, use the prompt from manager_data instead of the live incoming prompt",
@@ -2343,7 +1672,6 @@ function ensureComposerUi(node) {
             writeInputPromptMode(node, nextValue);
         },
         isActive: (current) => current === "use_prompt",
-        activeBackground: "#8a2f3b",
         defaultLabelColor: "#dbeafe",
         inactiveLabelColor: "#dbeafe",
     });
@@ -2356,80 +1684,70 @@ function ensureComposerUi(node) {
             writeInputLoraMode(node, nextValue);
         },
         isActive: (current) => current === "use_lora",
-        activeBackground: "#8a2f3b",
         defaultLabelColor: "#dbeafe",
         inactiveLabelColor: "#dbeafe",
     });
 
-    switchRow.appendChild(formatSwitch.group);
-    switchRow.appendChild(positionSwitch.group);
-    switchRow.appendChild(generationModeSwitch.group);
-    secondarySwitchRow.appendChild(recipeSyncSwitch.group);
-    secondarySwitchRow.appendChild(inputPromptSwitch.group);
-    secondarySwitchRow.appendChild(inputLoraSwitch.group);
-    root.appendChild(switchRow);
+    switchRow.append(formatSwitch.group, positionSwitch.group, generationModeSwitch.group);
+    const inputCaption = document.createElement("span");
+    inputCaption.className = "fbui-label";
+    inputCaption.textContent = "Inputs";
+    inputCaption.title = "How the connected manager_data, prompt and lora_stack inputs are used";
+    inputCaption.style.flex = "none";
+    secondarySwitchRow.append(inputCaption, recipeSyncSwitch.group, inputPromptSwitch.group, inputLoraSwitch.group);
+    // Input handling first: it decides what the connections do, then the modes
+    // say what the node makes of the result.
     root.appendChild(secondarySwitchRow);
+    root.appendChild(switchRow);
 
+    // The JSON actions as Prompt Manager's bottom bar: one line of the kit's
+    // grey bar buttons, under the canvas.
     const actionRow = document.createElement("div");
     actionRow.style.cssText = `
         display: flex;
         align-items: center;
         gap: 6px;
-        margin: 0 0 6px 0;
-        padding: 0 2px;
+        margin: 6px 0 4px 0;
         flex: 0 0 auto;
     `;
 
-    const createToolbarActionButton = ({ label, title, onClick }) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = label;
-        button.title = title;
-        button.style.cssText = `
-            flex: 1 1 0;
-            min-width: 70px;
-            min-height: 26px;
-            padding: 5px 8px;
-            border-radius: 6px;
-            border: 1px solid #444;
-            background: #222;
-            color: #fff;
-            font-size: 13px;
-            font-weight: 600;
-            letter-spacing: 0.02em;
-            cursor: pointer;
-            box-sizing: border-box;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        `;
-        button.onclick = async (evt) => {
+    // The kit's bar button, the same one Prompt Manager's Save / New / More use.
+    const barAction = ({ label, title, onClick }) => button(label, {
+        soft: true,
+        grow: true,
+        title,
+        onClick: (evt) => {
             evt.preventDefault();
             evt.stopPropagation();
-            await onClick();
-        };
-        return button;
-    };
+            onClick();
+        },
+    });
 
-    actionRow.appendChild(createToolbarActionButton({
+    actionRow.appendChild(barAction({
         label: "Save JSONs",
         title: "Export selected Prompt Composer prompt-group JSONs as a ZIP file",
         onClick: () => exportComposerJsonLibrary(node),
     }));
-    actionRow.appendChild(createToolbarActionButton({
+    actionRow.appendChild(barAction({
         label: "Import JSONs",
         title: "Import prompt-group JSONs from a ZIP or JSON file into the current library",
         onClick: () => mergeComposerJsonLibrary(node),
     }));
-    actionRow.appendChild(createToolbarActionButton({
+    actionRow.appendChild(barAction({
         label: "Replace JSONs",
         title: "Replace the current Prompt Composer library with prompt-group JSONs from a ZIP or JSON file",
         onClick: () => openComposerJsonLibrary(node),
     }));
-    root.appendChild(actionRow);
+
+    // The canvas as a framed well, the same trim a media frame takes on every
+    // other node: card interior, plateEdge hairline, card corners.
+    const canvasWell = document.createElement("div");
+    canvasWell.style.cssText = `
+        position: relative;
+        display: flex;
+        flex: 1;
+        min-height: 0;
+    `;
 
     const scroller = document.createElement("div");
     scroller.style.cssText = `
@@ -2437,8 +1755,9 @@ function ensureComposerUi(node) {
         min-height: 0;
         overflow-y: auto;
         overflow-x: hidden;
-        background: ${UI.inputBg || "#1a1d22"};
-        border: 2px solid ${UI.accentBorder || "hsl(208 73% 57% / 0.65)"};
+        background: ${T.card};
+        border: 1px solid ${T.plateEdge};
+        border-radius: ${RADIUS_CARD}px;
         padding: ${SCROLLER_PADDING_TOP}px 8px ${SCROLLER_PADDING_BOTTOM}px 8px;
         box-sizing: border-box;
         scrollbar-width: thin;
@@ -2454,7 +1773,9 @@ function ensureComposerUi(node) {
     `;
 
     scroller.appendChild(grid);
-    root.appendChild(scroller);
+    canvasWell.appendChild(scroller);
+    root.appendChild(canvasWell);
+    root.appendChild(actionRow);
 
     const DRAG_SCROLL_EDGE_THRESHOLD = 96;
     const DRAG_SCROLL_MAX_STEP = 42;
@@ -2516,7 +1837,8 @@ function ensureComposerUi(node) {
     });
 
     zoomRow.appendChild(zoomSlider);
-    root.appendChild(zoomRow);
+    // Inside the well's bottom-right corner, so the JSONs bar below it is clear.
+    canvasWell.appendChild(zoomRow);
 
     const removeContextMenu = () => {
         if (node._composerContextMenu && node._composerContextMenu.parentNode) {
@@ -2812,7 +2134,7 @@ function ensureComposerUi(node) {
 
         addItem(
             resolvedPart?.effective_subject_number === SUBJECT_NONE
-                ? "Not Subject"
+                ? "Modifier"
                 : resolvedPart?.subject_locked
                 ? `Subject #${padSubjectNumber(resolvedPart.subject_number)} (custom)`
                 : `Subject #${padSubjectNumber(resolvedPart?.effective_subject_number ?? SUBJECT_MIN)} (auto)`,
@@ -2867,7 +2189,7 @@ function ensureComposerUi(node) {
                 };
             });
         }, !anyAutoEligible);
-        addItem("Not Subject", () => {
+        addItem("Modifier", () => {
             updateContextParts(partIndex, (currentPart) => ({
                 ...currentPart,
                 subject_number: SUBJECT_NONE,
@@ -3029,6 +2351,9 @@ function ensureComposerUi(node) {
 
             const card = document.createElement("div");
             card.dataset.composerPartCard = "1";
+            // Middle-click mutes this prompt. The kit's panel pan must not
+            // cancel that pointerdown, or auxclick never fires.
+            card.dataset.fbuiKeepMiddle = "1";
             const cardBorderColor = subjectAccent.border;
             const cardShadowParts = [];
             if (isSubjectAnchor) {
@@ -3161,7 +2486,7 @@ function ensureComposerUi(node) {
             subjectBadge.type = "button";
             subjectBadge.textContent = `#${padSubjectNumber(part.effective_subject_number)}`;
             subjectBadge.title = part.effective_subject_number === SUBJECT_NONE
-                ? "Not a subject. Click to attach to the previous subject, middle- or right-click to reset."
+                ? "Modifier. Click to attach to the previous subject, middle- or right-click to reset."
                 : part.subject_locked
                 ? "Custom subject. Click to advance, Shift-click to go back, middle- or right-click to reset."
                 : "Auto subject. Click to create a custom subject, middle- or right-click to reset.";

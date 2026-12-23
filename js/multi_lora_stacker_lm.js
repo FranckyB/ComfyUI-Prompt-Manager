@@ -1,11 +1,16 @@
 ﻿import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { PM_UI_PALETTE } from "./ui_palette.js";
+import { button, ICONS, toggleSwitch } from "./fbui/controls.js";
+import { notifyChange } from "./fbui/comfy.js";
+import { chainCallback } from "./fbui/dom.js";
+import { FONT, RADIUS_CARD, T } from "./fbui/theme.js";
 
 const NODE_CLASS = "MultiLoraStackerLM";
 const LM_PROVIDER_CLASS = "Lora Stacker (LoraManager)";
 const STYLE_ID = "pm-multi-lm-style";
 const MIN_NODE_WIDTH = 320;
+// The stack count / Replace row above the stacks.
+const TOPBAR_H = 38;
 const MIN_NODE_HEIGHT = 320;
 const DEFAULT_NODE_WIDTH = 600;
 const DEFAULT_NODE_HEIGHT = 430;
@@ -39,26 +44,30 @@ let lmBridgePromise = null;
 
 function ensureStyles() {
     if (document.getElementById(STYLE_ID)) return;
-    const p = PM_UI_PALETTE || {};
-    const panel = p.panel || "hsl(216 11% 15%)";
-    const panelBorder = p.panelBorder || "hsl(216 20% 65% / 0.24)";
-    const inputBg = p.inputBg || "hsl(220 15% 10%)";
-    const inputBorder = p.inputBorder || "hsl(218 10% 41%)";
-    const textHeading = p.textHeading || "hsl(220 13% 85%)";
-    const textPrimary = p.textPrimary || "hsl(0 0% 87%)";
-    const textHint = p.textHint || "hsl(216 15% 65%)";
-    const cardBg = p.cardBg || "hsl(219 16% 18%)";
-    const accentBorder = "rgba(255,255,255,0.98)";
-    const accentSoft = "rgba(255,255,255,0.42)";
+    // The suite's kit colours; the picked stack is outlined in its blue.
+    // Stack columns: slate panels inside the dark card; lists and search stay dark.
+    const panel = T.plate;
+    const panelBorder = T.plateEdge;
+    const inputBg = T.card;
+    const inputBorder = T.plateEdge;
+    const textHeading = T.inkSoft;
+    const textPrimary = T.ink;
+    const textHint = T.faint;
+    const cardBg = T.card;
+    const accentBorder = T.brand;
+    const accentSoft = T.brandSoft;
 
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
+/* The node's controls in the suite's dark card, as Load Image+'s. */
 .pm-multi-lm-root {
     width: 100%;
     height: 100%;
     box-sizing: border-box;
-    padding: 6px 6px 6px 6px;
+    padding: 10px 12px;
+    border-radius: ${RADIUS_CARD}px;
+    background: ${T.card};
     overflow: visible;
     display: flex;
     flex-direction: column;
@@ -82,59 +91,34 @@ function ensureStyles() {
     flex: 1;
     min-height: 0;
     align-items: stretch;
-    margin-top: -16px;
 }
+/* Stack count, then Replace Stacks beside it: a row of the card, below the
+   outputs, on one line at any width. */
 .pm-multi-lm-topbar {
-    display: inline-flex;
+    display: flex;
     align-items: center;
     justify-content: flex-start;
-    position: absolute;
-    left: 8px;
-    top: -48px;
-    z-index: 2;
-    margin-top: 0;
-    margin-bottom: 0;
+    gap: 20px;
+    height: ${TOPBAR_H - 8}px;
+    margin-bottom: 8px;
     flex-shrink: 0;
 }
 .pm-multi-lm-stack-control {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    border: 1px solid ${panelBorder};
-    border-radius: 8px;
-    background: ${panel};
-    padding: 5px 8px;
+    flex: none;
+    white-space: nowrap;
 }
 .pm-multi-lm-stack-label {
-    font-size: 14px;
-    font-weight: 700;
-    letter-spacing: 0.02em;
-    color: ${textHeading};
+    font: 11px ${FONT};
+    color: ${T.label};
     user-select: none;
 }
 .pm-multi-lm-stepper {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-}
-.pm-multi-lm-step-btn {
-    width: 24px;
-    height: 24px;
-    border: 1px solid ${inputBorder};
-    border-radius: 5px;
-    background: ${inputBg};
-    color: ${textPrimary};
-    font-size: 14px;
-    line-height: 1;
-    padding: 0;
-    cursor: pointer;
-}
-.pm-multi-lm-step-btn:hover {
-    border-color: ${textHeading};
-}
-.pm-multi-lm-step-btn:disabled {
-    opacity: 0.45;
-    cursor: default;
 }
 .pm-multi-lm-step-value {
     min-width: 16px;
@@ -197,6 +181,26 @@ function ensureStyles() {
     overflow-x: hidden;
     scrollbar-width: none;
     -ms-overflow-style: none;
+}
+/* Lora Manager's rows read its --lm-* colours: here they take the kit's,
+   as the rows of LoRA List+. */
+.pm-multi-lm-list-host,
+.pm-multi-lm-list-host .lm-widget-root,
+.pm-multi-lm-list-host .lm-loras-container {
+    --lm-surface: ${T.plate};
+    --lm-surface-raised: ${T.fill};
+    --lm-surface-hover: ${T.fillHover};
+    --lm-surface-selected: ${T.lit};
+    --lm-border-soft: ${T.plateEdge};
+    --lm-border: ${T.switchOff};
+    --lm-fg: ${T.ink};
+    --lm-fg-muted: ${T.label};
+    --lm-fg-subtle: ${T.faint};
+    --lm-accent: ${T.brand};
+    --lm-accent-border: ${T.brand};
+    --lm-accent-soft: ${T.brandSoft};
+    --lm-accent-text: ${T.brandInk};
+    --lm-on-accent: ${T.onBrand};
 }
 .pm-multi-lm-list-host .lm-loras-container {
     height: 100%;
@@ -361,6 +365,42 @@ function applyVisibleStackCount(node) {
         if (!slot?.col) continue;
         slot.col.style.display = visible.has(slot.key) ? "flex" : "none";
     }
+}
+
+function syncReplaceToggle(node) {
+    node.__pmReplaceToggle?.set(Boolean(getWidgetByName(node, "replace_from_input")?.value));
+}
+
+function setReplaceFromInput(node, value) {
+    const widget = getWidgetByName(node, "replace_from_input");
+    const on = Boolean(value);
+    if (widget && widget.value !== on) {
+        widget.value = on;
+        widget.callback?.(on);
+    }
+    node.__pmReplaceToggle?.set(on);
+}
+
+// A run with Replace on sends the connected stacks back. Write them into the
+// saved slot state, and into the columns once the face exists.
+function applyIncomingStacks(node, payload) {
+    if (!node || !payload) return;
+    const lists = {
+        model_a: Array.isArray(payload.a) ? payload.a : [],
+        model_b: Array.isArray(payload.b) ? payload.b : [],
+        model_c: Array.isArray(payload.c) ? payload.c : [],
+        model_d: Array.isArray(payload.d) ? payload.d : [],
+    };
+    for (const slotDef of SLOT_DEFS) {
+        writeLorasState(ensureStateWidget(node, slotDef.state), lists[slotDef.key]);
+    }
+    if (Number.isFinite(Number(payload.stack_count))) {
+        const count = clampStackCount(payload.stack_count);
+        if (count !== getStackCount(node)) setStackCount(node, count);
+        else syncStackCountWidget(node, count);
+    }
+    if (typeof node.__pmMultiLmRefresh === "function") node.__pmMultiLmRefresh();
+    notifyChange();
 }
 
 function setStackCount(node, value) {
@@ -601,7 +641,7 @@ function computeContentHeight(node) {
             if (h > maxListH) maxListH = h;
         }
     }
-    return COL_CHROME_H + maxListH + 56;
+    return COL_CHROME_H + maxListH + 56 + TOPBAR_H;
 }
 
 function notifyHeightChange(node) {
@@ -766,24 +806,18 @@ async function setupNodeUi(node) {
 
     const stackLabel = document.createElement("div");
     stackLabel.className = "pm-multi-lm-stack-label";
-    stackLabel.textContent = "Lora Stack";
+    stackLabel.textContent = "Stacks";
 
     const stepper = document.createElement("div");
     stepper.className = "pm-multi-lm-stepper";
 
-    const decBtn = document.createElement("button");
-    decBtn.className = "pm-multi-lm-step-btn";
-    decBtn.type = "button";
-    decBtn.textContent = "<";
+    const decBtn = button("", { icon: ICONS.chevronLeft, title: "Fewer stacks" });
 
     const valueEl = document.createElement("div");
     valueEl.className = "pm-multi-lm-step-value";
     valueEl.textContent = String(getStackCount(node));
 
-    const incBtn = document.createElement("button");
-    incBtn.className = "pm-multi-lm-step-btn";
-    incBtn.type = "button";
-    incBtn.textContent = ">";
+    const incBtn = button("", { icon: ICONS.chevronRight, title: "More stacks" });
 
     decBtn.addEventListener("click", () => setStackCount(node, getStackCount(node) - 1));
     incBtn.addEventListener("click", () => setStackCount(node, getStackCount(node) + 1));
@@ -793,7 +827,17 @@ async function setupNodeUi(node) {
     stepper.appendChild(incBtn);
     stackControl.appendChild(stackLabel);
     stackControl.appendChild(stepper);
-    topbar.appendChild(stackControl);
+    const replaceControl = document.createElement("div");
+    replaceControl.className = "pm-multi-lm-stack-control";
+    const replaceLabel = document.createElement("div");
+    replaceLabel.className = "pm-multi-lm-stack-label";
+    replaceLabel.textContent = "Replace Stacks";
+    const replaceToggle = toggleSwitch({
+        title: "On: a run replaces these stacks with the connected multi_lora_stack. Off: the connected stacks are merged with these.",
+        onPick: (value) => setReplaceFromInput(node, value),
+    });
+    replaceControl.append(replaceLabel, replaceToggle.root);
+    topbar.append(stackControl, replaceControl);
     root.appendChild(topbar);
 
     // 4-column LoRA grid
@@ -818,12 +862,14 @@ async function setupNodeUi(node) {
     node.__pmMultiLmSlots = slots;
     node.__pmMultiLmGrid = grid;
     node.__pmStackControl = { dec: decBtn, inc: incBtn, value: valueEl };
+    node.__pmReplaceToggle = replaceToggle;
     node.__pmMultiLmRoot = root;
     node.__pmMultiLmReady = true;
     node.__pmMultiLmRefresh = () => {
         refreshFromStoredValues(node);
         applyVisibleStackCount(node);
         updateStackControlUi(node);
+        syncReplaceToggle(node);
         syncStackCountWidget(node, getStackCount(node));
         updateActiveColumnHighlight(node);
     };
@@ -834,6 +880,7 @@ async function setupNodeUi(node) {
     hideStateWidgets(node);
     applyVisibleStackCount(node);
     updateStackControlUi(node);
+    syncReplaceToggle(node);
     updateActiveColumnHighlight(node);
     notifyHeightChange(node);
     applyNodeSizeConstraints(node);
@@ -919,6 +966,11 @@ app.registerExtension({
             return result;
         };
 
+        chainCallback(nodeType.prototype, "onExecuted", function (message) {
+            const payload = message?.pm_replace?.[0];
+            if (payload) applyIncomingStacks(this, payload);
+        });
+
         const onResize = nodeType.prototype.onResize;
         nodeType.prototype.onResize = function () {
             const result = onResize ? onResize.apply(this, arguments) : undefined;
@@ -942,6 +994,7 @@ app.registerExtension({
             this.__pmMultiLmBridge = null;
             this.__pmMultiLmGrid = null;
             this.__pmStackControl = null;
+            this.__pmReplaceToggle = null;
             this.__pmMultiLmReady = false;
             this.__pmMultiLmRefresh = null;
             return onRemoved ? onRemoved.apply(this, arguments) : undefined;

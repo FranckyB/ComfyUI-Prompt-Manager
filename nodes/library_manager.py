@@ -10,6 +10,7 @@ import json
 
 import server
 
+from ..py.prompt_store import load_prompts
 from ..py.thumbnail_utils import image_to_base64_thumbnail
 from ..py.workflow_data_utils import ensure_v2_recipe_data, get_v2_model_block, to_json_safe_workflow_data, build_v2_recipe_data_from_prompt
 from .prompt_manager_adv import PromptManagerAdvanced
@@ -19,10 +20,12 @@ class LibraryManager(PromptManagerAdvanced):
     """Workflow-focused manager for manager_data payloads with explicit thumbnail input."""
 
     SOURCE_NAME = "LibraryManager"
+    # Current, though the legacy Prompt Manager it builds on is deprecated.
+    DEPRECATED = False
 
     @classmethod
     def INPUT_TYPES(cls):
-        prompts_data = cls.load_prompts()
+        prompts_data = load_prompts()
         categories = list(prompts_data.keys()) if prompts_data else ["Default"]
 
         all_prompts = set()
@@ -58,7 +61,7 @@ class LibraryManager(PromptManagerAdvanced):
             },
         }
 
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Prompts"
     DESCRIPTION = "Library Manager: save and reload manager_data from Prompt Manager, Recipe nodes, Prompt Composer and Prompt Layout Builder, with optional thumbnail image input."
     RETURN_TYPES = ("MANAGER_DATA",)
     RETURN_NAMES = ("manager_data",)
@@ -104,7 +107,7 @@ class LibraryManager(PromptManagerAdvanced):
         saved_workflow_data=None,
         **kwargs,
     ):
-        prompts_data = self.load_prompts()
+        prompts_data = load_prompts()
         source_name = self.SOURCE_NAME
         recipe_data = manager_data
         if recipe_data is None:

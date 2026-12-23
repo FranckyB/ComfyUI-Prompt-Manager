@@ -2,7 +2,7 @@
 Prompt Composer Store.
 
 Canonical storage lives in per-type JSON files under:
-    ComfyUI/user/default/prompt_composer/*.json
+    ComfyUI/user/default/Prompt-Manager/prompt_composer/*.json
 
 Legacy v1 composer libraries are converted to canonical v2 on first load,
 then the runtime continues using canonical v2 data only.
@@ -16,9 +16,9 @@ import zipfile
 import base64
 from datetime import datetime
 
-import folder_paths
 import server
 from .backup_manager import atomic_save, check_backup, load_with_fallback
+from .storage_paths import data_dir
 
 
 SCHEMA_VERSION = 2
@@ -42,15 +42,15 @@ class PromptComposerStore:
 
     @staticmethod
     def get_storage_dir():
-        return os.path.join(folder_paths.get_user_directory(), "default", COMPOSER_DIRNAME)
+        return os.path.join(data_dir(), COMPOSER_DIRNAME)
 
     @staticmethod
     def get_data_path():
-        return os.path.join(folder_paths.get_user_directory(), "default", LEGACY_FILENAME)
+        return os.path.join(data_dir(), LEGACY_FILENAME)
 
     @staticmethod
     def get_legacy_backup_path():
-        return os.path.join(folder_paths.get_user_directory(), "default", LEGACY_BACKUP_FILENAME)
+        return os.path.join(data_dir(), LEGACY_BACKUP_FILENAME)
 
     @staticmethod
     def get_default_prompts_dir():
@@ -385,9 +385,15 @@ def _legacy_subject_kind_for_name(name, subject_type="subject"):
 
 
 def _normalize_subject_type(value, fallback="subject"):
-    normalized = str(value or "").strip().lower()
-    if normalized in {"new_subject", "subject", "non_subject"}:
-        return normalized
+    # Keep the stored keys. Accept the old labels and the current ones
+    # (Subjects, Details, Modifiers) so existing groups still load.
+    normalized = " ".join(str(value or "").strip().lower().replace("-", " ").replace("_", " ").split())
+    if normalized in {"new subject", "subjects"}:
+        return "new_subject"
+    if normalized in {"non subject", "non subjects", "modifier", "modifiers"}:
+        return "non_subject"
+    if normalized in {"subject", "detail", "details"}:
+        return "subject"
     return fallback
 
 

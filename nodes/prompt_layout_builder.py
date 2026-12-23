@@ -381,7 +381,7 @@ class BboxConverter:
                     "default": False,
                     "label_on": "bboxes",
                     "label_off": "layout_json",
-                    "tooltip": "Input to convert when both are connected (shown only then).",
+                    "tooltip": "When both inputs are connected, which one to convert: off converts layout_json, on converts bboxes.",
                 }),
             },
             "optional": {
@@ -400,7 +400,7 @@ class BboxConverter:
     RETURN_TYPES = ("STRING", "BOUNDING_BOX", "ARRAY")
     RETURN_NAMES = ("layout_json", "bboxes", "elements")
     FUNCTION = "convert"
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Layout"
     DESCRIPTION = ("Convert between a layout JSON and bounding boxes. Outputs the layout JSON (percent boxes when "
                    "converting bboxes), pixel bounding boxes and Create Bounding Boxes elements.")
 
@@ -470,7 +470,7 @@ class PromptLayoutBuilder:
     RETURN_TYPES = ("STRING", "IMAGE", "INT", "INT", "MANAGER_DATA")
     RETURN_NAMES = ("prompt", "preview", "width", "height", "manager_data")
     FUNCTION = "build"
-    CATEGORY = "Prompt Manager"
+    CATEGORY = "Prompt Manager/Layout"
     OUTPUT_NODE = True
     DESCRIPTION = ("Draw layout boxes over a scene prompt, or load them from an LLM layout. "
                    "Outputs a MOSS-Image, Ideogram 4 or Krea 2 prompt.")

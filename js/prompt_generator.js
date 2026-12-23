@@ -1,412 +1,746 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { showThumbnailBrowser } from "./prompt_browser.js";
-import { SYSTEM_PROMPTS_ENDPOINT_PREFIX, getCategoryPromptEntries } from "./prompt_store_adapters.js";
-import { setPromptTextLocked } from "./prompt_text_lock.js";
+import { mountCard } from "./fbui/card.js";
+import { notifyChange, toast } from "./fbui/comfy.js";
+import { button, helpBadge, ICONS } from "./fbui/controls.js";
+import { chainCallback, el, keepKeyInField } from "./fbui/dom.js";
+import { FONT, ROW_HEIGHT, T } from "./fbui/theme.js";
+import { findWidget, hideInputsInDef, hideWidget } from "./fbui/widgets.js";
+import { getHideNSFW, openPromptBrowserForSave, setHideNSFW, showThumbnailBrowser } from "./prompt_browser.js";
+import { PROMPT_ADVANCED_ENDPOINT_PREFIX, SYSTEM_PROMPTS_ENDPOINT_PREFIX, buildSavePromptRequestBodyForEndpoint, getCategoryPromptEntries, isHiddenPromptEntryKey } from "./prompt_store_adapters.js";
+import { mayLeavePrompt } from "./prompt_unsaved.js";
 
-function setupSystemPromptSelector(node) {
-    const widget = node.widgets?.find(w => w.name === "system_prompt");
-    if (!widget || widget.type === "system_prompt_selector") return;
+const NODE_NAME = "PromptGeneratorV2";
+const MIN_WIDTH = 380;
+const TEXT_MIN_HEIGHT = 90;
+const CSS_ID = "pg-css-v2";
+const TWO = "display:grid;grid-template-columns:repeat(2,minmax(0,1fr))";
 
-    const selectPrompt = async (value) => {
-        widget.value = value;
-        await widget.callback?.call(widget, value, app.canvas, node);
-        updateDisplay();
-        node.setDirtyCanvas(true, true);
-    };
+const ENGINE_LABELS = { native: "Native", llama: "Llama" };
+const ENGINE_TITLES = {
+    native: "ComfyUI runs a .safetensors text encoder from models/text_encoders itself. Recommended: Comfy manages its memory.",
+    llama: "A llama.cpp server runs a GGUF model.",
+};
+const GENERATOR_SETTINGS = ["use_system_input", "use_user_input", "use_model_default_sampling", "temperature", "top_k", "top_p", "min_p", "repeat_penalty", "context_size", "max_length", "gpu_device", "show_everything_in_console"];
 
-    const loadSystemPrompts = async () => {
-        const response = await api.fetchApi(`${SYSTEM_PROMPTS_ENDPOINT_PREFIX}/get-prompts`, { cache: "no-store" });
-        if (!response.ok) throw new Error(`Could not load system prompts (${response.status})`);
-        const prompts = await response.json();
-        node.prompts = prompts;
-        // The combo list comes from page load; keep it current with prompts added or moved since.
-        const choices = getChoices(prompts);
-        if (choices.length && widget.options && typeof widget.options.values !== "function") widget.options.values = choices;
-        return prompts;
-    };
+const GUIDE = [
+    "Pick a system prompt with ◀ ▶ or click its name to browse them.",
+    "Write a prompt, connect an image, or both.",
+    "Connect the system_prompt or user_prompt input, then turn on System or User in Options to use it instead.",
+    "Click the name to browse saved prompts, the disk to save, ◀ ▶ to step through them, or × to clear.",
+    ["Native", "ComfyUI runs any .safetensors text encoder in models/text_encoders. Recommended, for the memory handling."],
+    ["Llama", "a llama.cpp server runs a GGUF model, if you prefer that."],
+    ["Unload after", "drop the native model, or stop the llama server, when the run ends."],
+    ["Clear VRAM", "free VRAM before and after a Llama run."],
+    ["Model sampling", "turn off to set sampling parameters yourself."],
+    "Connect an image to reveal the next image input; each input also accepts a batch.",
+];
 
-    const getChoices = (prompts) => Object.entries(prompts)
-        .filter(([category, entries]) => !category.startsWith("_") && entries && typeof entries === "object")
-        .flatMap(([category, entries]) => Object.entries(getCategoryPromptEntries(entries, "generator"))
-            .filter(([name, entry]) => {
-                const text = entry && typeof entry === "object" ? entry.prompt : entry;
-                return !name.startsWith("_") && String(text ?? "").trim();
-            })
-            .map(([name]) => `${category} / ${name}`))
-        .sort((left, right) => left.toLowerCase().localeCompare(right.toLowerCase()));
-
-    let busy = false;
-    const activate = async (direction) => {
-        if (busy) return;
-        busy = true;
-        try {
-            if (direction) {
-                const choices = getChoices(await loadSystemPrompts());
-                if (!choices.length) return;
-                const index = choices.indexOf(widget.value);
-                const nextIndex = index < 0
-                    ? (direction > 0 ? 0 : choices.length - 1)
-                    : (index + direction + choices.length) % choices.length;
-                await selectPrompt(choices[nextIndex]);
-            } else {
-                const value = String(widget.value ?? "");
-                const separator = value.indexOf(" / ");
-                const category = separator < 0 ? "" : value.slice(0, separator);
-                const name = separator < 0 ? value : value.slice(separator + 3);
-                const selection = await showThumbnailBrowser(node, category, name, {
-                    title: "Select System Prompt",
-                    endpointPrefix: SYSTEM_PROMPTS_ENDPOINT_PREFIX,
-                    loadPromptsFn: loadSystemPrompts,
-                    preferenceScope: "system",
-                    promptOnly: true,
-                    allowMultiSelect: false,
-                });
-                if (selection?.prompt) {
-                    await selectPrompt(`${selection.category} / ${selection.prompt}`);
-                }
-            }
-        } catch (error) {
-            console.error("[PromptGenerator] System prompt selection failed:", error);
-            app.extensionManager.toast.add({
-                severity: "error",
-                summary: "System prompts unavailable",
-                detail: String(error.message || error),
-            });
-        } finally {
-            busy = false;
-        }
-    };
-
-    const container = document.createElement("div");
-    // Mirrors Prompt Manager's selector; the dark backing is what keeps the translucent name button dark.
-    container.style.cssText = `
-        display: flex;
-        align-items: center;
-        gap: 0;
-        background: #1a1a1a;
-        border-radius: 6px;
-        width: 100%;
-        min-width: 0;
-        height: 26px;
-        box-sizing: border-box;
-    `;
-    for (const eventName of ["pointerdown", "mousedown", "dblclick"]) {
-        container.addEventListener(eventName, event => event.stopPropagation());
-    }
-
-    const makeButton = (label, title, direction) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = label;
-        button.title = title;
-        button.setAttribute("aria-label", title);
-        button.style.cssText = `
-            background: #2a2a2a;
-            border: none;
-            color: #888;
-            padding: 0 10px;
-            height: 100%;
-            cursor: pointer;
-            font-size: 12px;
-            transition: all 0.15s ease;
-        `;
-        button.addEventListener("mouseover", () => {
-            button.style.background = direction ? "#3a3a3a" : "rgba(56, 130, 246, 0.32)";
-            if (direction) button.style.color = "#fff";
-        });
-        button.addEventListener("mouseout", () => {
-            button.style.background = direction ? "#2a2a2a" : "rgba(56, 130, 246, 0.22)";
-            if (direction) button.style.color = "#888";
-        });
-        button.addEventListener("click", event => {
-            event.stopPropagation();
-            void activate(direction);
-        });
-        container.appendChild(button);
-        return button;
-    };
-
-    makeButton("\u25c0", "Previous system prompt", -1);
-    const nameButton = makeButton("", "Browse System Prompts", 0);
-    nameButton.style.cssText = `
-        flex: 1;
-        min-width: 0;
-        text-align: center;
-        color: #dbeafe;
-        font-family: inherit;
-        font-size: 15px;
-        padding: 0 10px;
-        cursor: pointer;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        background: rgba(56, 130, 246, 0.22);
-        border: 1px solid rgba(56, 130, 246, 0.85);
-        border-radius: 4px;
-        height: 100%;
-        transition: background 0.15s ease;
-        box-sizing: border-box;
-    `;
-    makeButton("\u25b6", "Next system prompt", 1);
-    const updateDisplay = () => {
-        nameButton.textContent = String(widget.value ?? "").replace(" / ", " : ");
-        nameButton.title = `Browse System Prompts: ${widget.value ?? ""}`;
-    };
-    const index = node.widgets.indexOf(widget);
-    const selector = node.addDOMWidget("system_prompt", "system_prompt_selector", container, {
-        getMinHeight: () => 26,
-        getMaxHeight: () => 26,
-        getValue: () => widget.value,
-        setValue: value => {
-            widget.value = value;
-            updateDisplay();
-        },
-    });
-    selector.computeSize = width => [width, 28];
-    // Nodes 2.0 stretches DOM widgets that expose computeLayoutSize; keep this row fixed-height.
-    selector.computeLayoutSize = undefined;
-    selector.serializeValue = () => widget.value;
-    node.widgets.splice(node.widgets.indexOf(selector), 1);
-    node.widgets.splice(index, 1, selector);
-    const matchChoice = (value, choices, allowFallback) => {
-        const normalized = String(value ?? "").trim().toLowerCase();
-        const entries = choices.map(choice => {
-            const separator = choice.indexOf(" / ");
-            return { value: choice, category: choice.slice(0, separator), name: choice.slice(separator + 3) };
-        });
-        const exact = entries.find(entry => entry.value.toLowerCase() === normalized);
-        const legacy = entries.find(entry => `${entry.name} (${entry.category})`.toLowerCase() === normalized);
-        // A prompt moved to another category keeps its name.
-        const previousName = normalized.includes(" / ") ? normalized.slice(normalized.indexOf(" / ") + 3) : normalized;
-        const names = entries.filter(entry => entry.name.toLowerCase() === previousName);
-        const match = exact || legacy || (names.length === 1 ? names[0] : null);
-        if (match || !allowFallback) return match;
-        return entries.find(entry => entry.value.toLowerCase() === "image / enhance prompt") || entries[0] || null;
-    };
-    const applyMatch = (match) => {
-        if (!match || widget.value === match.value) return;
-        const previous = widget.value;
-        selector.value = match.value;
-        console.log(`[PromptGenerator] Migrated system prompt '${previous}' to '${match.value}'.`);
-        node.setDirtyCanvas(true, true);
-    };
-    // The combo's choices date from page load, so canonical values are checked against the live list.
-    const reconcileSelection = async () => {
-        let choices;
-        try {
-            choices = getChoices(await loadSystemPrompts());
-        } catch (error) {
-            console.warn("[PromptGenerator] Could not refresh system prompts; keeping the saved selection.", error);
-            return;
-        }
-        if (choices.length) applyMatch(matchChoice(widget.value, choices, true));
-    };
-    const onConfigure = node.onConfigure;
-    node.onConfigure = function() {
-        const result = onConfigure?.apply(this, arguments);
-        // Legacy labels such as "Enhance Prompt (Image)" migrate at once so an immediate queue never sends them.
-        if (!String(widget.value ?? "").includes(" / ")) {
-            const choices = typeof widget.options?.values === "function" ? widget.options.values() : widget.options?.values;
-            if (Array.isArray(choices) && choices.length) applyMatch(matchChoice(widget.value, choices, false));
-        }
-        void reconcileSelection();
-        return result;
-    };
-    updateDisplay();
+function ensureCss() {
+    if (document.getElementById(CSS_ID)) return;
+    const style = document.createElement("style");
+    style.id = CSS_ID;
+    style.textContent = `
+.pg-name{flex:1 1 0;min-width:0;justify-content:flex-start;font:500 12px ${FONT}}
+.pg-name span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fbui-btn.pg-save.dirty{border-color:${T.brand}}
+.pg-text.fbui-text{width:100%;height:100%;min-height:${TEXT_MIN_HEIGHT}px;padding:6px 8px;box-sizing:border-box;resize:none;pointer-events:auto}
+.pg-source-ghost{opacity:.42;filter:grayscale(.45)}
+`;
+    document.head.append(style);
 }
 
-function migrateLegacyPromptGenOptionsWidgets(node) {
-    if (!node?.widgets || node.widgets.length === 0) {
-        return false;
+// ---------------------------------------------------------------- system prompt
+
+const getChoices = (prompts) => Object.entries(prompts)
+    .filter(([category, entries]) => !category.startsWith("_") && entries && typeof entries === "object")
+    .flatMap(([category, entries]) => Object.entries(getCategoryPromptEntries(entries, "generator"))
+        .filter(([name, entry]) => {
+            const text = entry && typeof entry === "object" ? entry.prompt : entry;
+            return !name.startsWith("_") && String(text ?? "").trim();
+        })
+        .map(([name]) => `${category} / ${name}`))
+    .sort((left, right) => left.toLowerCase().localeCompare(right.toLowerCase()));
+
+const matchChoice = (value, choices, allowFallback) => {
+    const normalized = String(value ?? "").trim().toLowerCase();
+    const entries = choices.map(choice => {
+        const separator = choice.indexOf(" / ");
+        return { value: choice, category: choice.slice(0, separator), name: choice.slice(separator + 3) };
+    });
+    const exact = entries.find(entry => entry.value.toLowerCase() === normalized);
+    const legacy = entries.find(entry => `${entry.name} (${entry.category})`.toLowerCase() === normalized);
+    // A prompt moved to another category keeps its name.
+    const previousName = normalized.includes(" / ") ? normalized.slice(normalized.indexOf(" / ") + 3) : normalized;
+    const names = entries.filter(entry => entry.name.toLowerCase() === previousName);
+    const match = exact || legacy || (names.length === 1 ? names[0] : null);
+    if (match || !allowFallback) return match;
+    return entries.find(entry => entry.value.toLowerCase() === "image / enhance prompt") || entries[0] || null;
+};
+
+async function loadSystemPrompts(node) {
+    const response = await api.fetchApi(`${SYSTEM_PROMPTS_ENDPOINT_PREFIX}/get-prompts`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`Could not load system prompts (${response.status})`);
+    const prompts = await response.json();
+    node.prompts = prompts;
+    // The combo list comes from page load; keep it current with prompts added or moved since.
+    const widget = findWidget(node, "system_prompt");
+    const choices = getChoices(prompts);
+    if (choices.length && widget?.options && typeof widget.options.values !== "function") widget.options.values = choices;
+    return prompts;
+}
+
+async function pickSystemPrompt(node, direction) {
+    const pg = node._pg;
+    if (pg.busy) return;
+    pg.busy = true;
+    try {
+        const value = String(findWidget(node, "system_prompt")?.value ?? "");
+        if (direction) {
+            const choices = getChoices(await loadSystemPrompts(node));
+            if (!choices.length) return;
+            const index = choices.indexOf(value);
+            const nextIndex = index < 0 ? (direction > 0 ? 0 : choices.length - 1) : (index + direction + choices.length) % choices.length;
+            pg.card.setWidget("system_prompt", choices[nextIndex]);
+        } else {
+            const separator = value.indexOf(" / ");
+            const selection = await showThumbnailBrowser(node, separator < 0 ? "" : value.slice(0, separator), separator < 0 ? value : value.slice(separator + 3), {
+                title: "Select System Prompt",
+                endpointPrefix: SYSTEM_PROMPTS_ENDPOINT_PREFIX,
+                loadPromptsFn: () => loadSystemPrompts(node),
+                preferenceScope: "system",
+                promptOnly: true,
+            });
+            if (selection?.prompt) pg.card.setWidget("system_prompt", `${selection.category} / ${selection.prompt}`);
+        }
+    } catch (error) {
+        console.error("[PromptGenerator] System prompt selection failed:", error);
+        toast(String(error.message || error), { severity: "error", summary: "System prompts unavailable" });
+    } finally {
+        pg.busy = false;
     }
+}
 
-    const byName = (name) => node.widgets.find(w => w.name === name);
-    const modeWidget = byName("system_prompt_mode");
-    const systemPromptWidget = byName("system_prompt");
-    const useDefaultWidget = byName("use_model_default_sampling");
-    const temperatureWidget = byName("temperature");
-    const topKWidget = byName("top_k");
-    const topPWidget = byName("top_p");
-    const minPWidget = byName("min_p");
-    const repeatPenaltyWidget = byName("repeat_penalty");
-    const contextSizeWidget = byName("context_size");
-    const showConsoleWidget = byName("show_everything_in_console");
+// A saved name that no longer matches (a legacy label, a prompt moved to
+// another category) becomes its current "Category / Name".
+function migrateSystemPrompt(node, choices, allowFallback) {
+    const widget = findWidget(node, "system_prompt");
+    const match = widget && choices.length ? matchChoice(widget.value, choices, allowFallback) : null;
+    if (!match || widget.value === match.value) return;
+    console.log(`[PromptGenerator] Migrated system prompt '${widget.value}' to '${match.value}'.`);
+    widget.value = match.value;
+    node._pg.card.refresh();
+}
 
-    if (!modeWidget || !systemPromptWidget || !useDefaultWidget || !temperatureWidget ||
-        !topKWidget || !topPWidget || !minPWidget || !repeatPenaltyWidget ||
-        !contextSizeWidget || !showConsoleWidget) {
-        return false;
+function systemPromptBar(node) {
+    ensureCss();
+    // The system prompt as a button that opens the browser, ‹ › stepping through them.
+    const bar = el("div", "fbui-field");
+    const label = el("span");
+    const name = button("", { primary: true, onClick: () => pickSystemPrompt(node, 0) });
+    name.classList.add("pg-name");
+    name.append(label);
+    const back = button("", { icon: ICONS.chevronLeft, title: "Previous system prompt", onClick: () => pickSystemPrompt(node, -1) });
+    const next = button("", { icon: ICONS.chevronRight, title: "Next system prompt", onClick: () => pickSystemPrompt(node, 1) });
+    bar.append(name, back, next);
+    return {
+        element: bar,
+        sync(values) {
+            const useInput = promptInputOn(node, values, "use_system_input");
+            bar.classList.toggle("pg-source-ghost", useInput);
+            name.disabled = useInput;
+            back.disabled = useInput;
+            next.disabled = useInput;
+            label.textContent = String(values.system_prompt ?? "").replace(" / ", " : ");
+            name.title = `System prompt: ${values.system_prompt ?? ""}\nClick to browse the system prompts`;
+        },
+    };
+}
+
+// ---------------------------------------------------------------- Prompt Manager library
+// The generator's own prompts stay on node.prompts. The shared Prompt Manager
+// library lives on node._pg.library, and is copied onto node.prompts only
+// while its browser is open.
+
+const entryText = (entry) => (typeof entry === "string" ? entry : String(entry?.prompt ?? ""));
+
+function librarySelection(node) {
+    return {
+        category: String(node.properties?.pg_prompt_category || ""),
+        name: String(node.properties?.pg_prompt_name || ""),
+    };
+}
+
+function preferredLibraryCategory(node, fallback) {
+    const library = node._pg?.library || {};
+    const llm = Object.keys(library).find((key) => {
+        const category = library[key];
+        return key.trim().toLowerCase() === "llm"
+            && category && typeof category === "object" && !Array.isArray(category)
+            && !(getHideNSFW() === true && category.__meta__?.nsfw === true);
+    });
+    return llm || fallback;
+}
+
+function rememberLibraryPrompt(node, category, name) {
+    if (!node.properties) node.properties = {};
+    node.properties.pg_prompt_category = String(category || "");
+    node.properties.pg_prompt_name = String(name || "");
+    notifyChange();
+}
+
+const LIBRARY_ENDPOINT = PROMPT_ADVANCED_ENDPOINT_PREFIX;
+
+async function fetchLibrary(node) {
+    const response = await api.fetchApi(`${LIBRARY_ENDPOINT}/get-prompts`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`Could not load prompts (${response.status})`);
+    const prompts = await response.json();
+    node._pg.library = prompts;
+    node._pg.card?.refresh();
+    return prompts;
+}
+
+// The browser reads whichever library is on node.prompts.
+async function loadManagerPrompts(node) {
+    const prompts = await fetchLibrary(node);
+    node.prompts = prompts;
+    return prompts;
+}
+
+function managerLoaderWithInitialLibrary(prompts) {
+    let initial = prompts;
+    return async (node) => {
+        if (initial) {
+            node.prompts = initial;
+            initial = null;
+            return node.prompts;
+        }
+        return loadManagerPrompts(node);
+    };
+}
+
+function libraryList(node) {
+    const hide = getHideNSFW() === true;
+    const out = [];
+    for (const [category, entries] of Object.entries(node._pg?.library ?? {})) {
+        if (!entries || typeof entries !== "object" || isHiddenPromptEntryKey(category)) continue;
+        const categoryNsfw = entries.__meta__?.nsfw === true;
+        for (const [name, entry] of Object.entries(getCategoryPromptEntries(entries, "manager"))) {
+            if (hide && (categoryNsfw || entry?.nsfw === true)) continue;
+            out.push({ category, name });
+        }
     }
+    return out;
+}
 
-    const modeIsValid = modeWidget.value === "replace" || modeWidget.value === "append";
-    const looksLegacyShape = typeof systemPromptWidget.value === "boolean" && typeof useDefaultWidget.value === "number";
+function libraryEntry(node, category, name) {
+    const entries = node._pg?.library?.[category];
+    if (!entries || typeof entries !== "object" || !name) return null;
+    return getCategoryPromptEntries(entries, "manager")[name] ?? null;
+}
 
-    if (modeIsValid && !looksLegacyShape) {
-        return false;
+function libraryIsDirty(node) {
+    const { category, name } = librarySelection(node);
+    const entry = libraryEntry(node, category, name);
+    const text = String(findWidget(node, "prompt")?.value ?? "");
+    return entry == null ? text !== "" : text !== entryText(entry);
+}
+
+async function mayLeaveLibrary(node) {
+    if (!node._pg.library) await fetchLibrary(node);
+    return mayLeavePrompt(libraryIsDirty(node), () => saveLibraryPrompt(node, true));
+}
+
+function selectionIsNsfw(node) {
+    const { category, name } = librarySelection(node);
+    const entries = node._pg?.library?.[category];
+    if (!entries || typeof entries !== "object") return false;
+    if (entries.__meta__?.nsfw === true) return true;
+    return name ? libraryEntry(node, category, name)?.nsfw === true : false;
+}
+
+// A workflow already sitting on an NSFW prompt should see it. The hide
+// preference comes back on the next page load.
+function revealNsfw(node) {
+    if (selectionIsNsfw(node) && getHideNSFW() !== false) setHideNSFW(false);
+}
+
+// The text box ignores outside writes while it is focused, and its change
+// handler writes that old text back. Hold it open, then put the new text in
+// both places, or clear / load / step only land on the second try.
+function applyPromptText(node, text) {
+    const next = String(text ?? "");
+    const area = node._pg?.area;
+    if (area && document.activeElement === area) area.blur();
+    node._pg.holdText = true;
+    try {
+        if (area && area.value !== next) area.value = next;
+        const widget = findWidget(node, "prompt");
+        if (widget && widget.value !== next) node._pg.card.setWidget("prompt", next);
+        // setWidget writes the text and does not redraw the card, so the name
+        // on the bar would stay on the previous prompt.
+        node._pg.card.refresh();
+    } finally {
+        node._pg.holdText = false;
     }
+}
 
-    const oldSystemPrompt = modeWidget.value;
-    const oldUseDefaultSampling = systemPromptWidget.value;
-    const oldTemperature = useDefaultWidget.value;
-    const oldTopK = temperatureWidget.value;
-    const oldTopP = topPWidget.value;
-    const oldMinP = topPWidget.value;
-    const oldRepeatPenalty = repeatPenaltyWidget.value;
-    const oldContextSize = contextSizeWidget.value;
-    const oldShowInConsole = showConsoleWidget.value;
+function showLibraryPrompt(node, category, name) {
+    rememberLibraryPrompt(node, category, name);
+    applyPromptText(node, entryText(libraryEntry(node, category, name)));
+}
 
-    modeWidget.value = "replace";
-    systemPromptWidget.value = typeof oldSystemPrompt === "string" ? oldSystemPrompt : "";
-    useDefaultWidget.value = Boolean(oldUseDefaultSampling);
-    temperatureWidget.value = Number(oldTemperature);
-    topKWidget.value = Number.isFinite(Number(oldTopK)) ? Math.round(Number(oldTopK)) : oldTopK;
-    topPWidget.value = Number(oldTopP);
-    minPWidget.value = Number(oldMinP);
-    repeatPenaltyWidget.value = Number(oldRepeatPenalty);
-    contextSizeWidget.value = Number.isFinite(Number(oldContextSize)) ? Math.round(Number(oldContextSize)) : oldContextSize;
-    showConsoleWidget.value = Boolean(oldShowInConsole);
+async function clearLibraryPrompt(node) {
+    const pg = node._pg;
+    if (pg.busy) return;
+    pg.busy = true;
+    try {
+        if (!(await mayLeaveLibrary(node))) return;
+        rememberLibraryPrompt(node, "", "");
+        applyPromptText(node, "");
+    } catch (error) {
+        console.error("[PromptGenerator] Could not clear prompt:", error);
+        toast(String(error.message || error), { severity: "error", summary: "Prompts unavailable" });
+    } finally {
+        pg.busy = false;
+    }
+}
 
-    node.serialize_widgets = true;
-    app.graph.setDirtyCanvas(true, true);
-    console.log("[PromptManager] Migrated legacy PromptGenOptions widget order for workflow compatibility.");
-    return true;
+async function stepLibraryPrompt(node, direction) {
+    const pg = node._pg;
+    if (pg.busy) return;
+    pg.busy = true;
+    try {
+        if (!(await mayLeaveLibrary(node))) return;
+        revealNsfw(node);
+        const list = libraryList(node);
+        if (!list.length) {
+            toast("No saved prompts yet.");
+            return;
+        }
+        const { category, name } = librarySelection(node);
+        const index = list.findIndex((item) => item.category === category && item.name === name);
+        const start = index < 0 ? (direction > 0 ? -1 : 0) : index;
+        const next = list[(start + direction + list.length) % list.length];
+        showLibraryPrompt(node, next.category, next.name);
+    } catch (error) {
+        console.error("[PromptGenerator] Could not step saved prompts:", error);
+        toast(String(error.message || error), { severity: "error", summary: "Prompts unavailable" });
+    } finally {
+        pg.busy = false;
+    }
+}
+
+async function browseLibraryPrompt(node) {
+    const pg = node._pg;
+    if (pg.busy) return;
+    pg.busy = true;
+    let browserOpened = false;
+    try {
+        if (!(await mayLeaveLibrary(node))) return;
+        const library = await fetchLibrary(node);
+        const { category, name } = librarySelection(node);
+        const initialCategory = preferredLibraryCategory(node, category);
+        const initialName = initialCategory === category ? name : "";
+        const entries = getCategoryPromptEntries(pg.library[initialCategory], "manager");
+        const showEmptyDefault = initialCategory.trim().toLowerCase() === "llm"
+            && !Object.values(entries).some((entry) => getHideNSFW() !== true || entry?.nsfw !== true);
+        browserOpened = true;
+        const picked = await showThumbnailBrowser(node, initialCategory, initialName, {
+            title: "Select Prompt",
+            endpointPrefix: LIBRARY_ENDPOINT,
+            loadPromptsFn: managerLoaderWithInitialLibrary(library),
+            preferenceScope: "manager",
+            filterEmptyCategories: !showEmptyDefault,
+            showAllCategoriesToggle: true,
+            // One click loads the prompt. Edit mode would take the first click
+            // for the side panel and only return the prompt on a second click.
+            allowEditMode: false,
+        });
+        if (picked?.prompt) showLibraryPrompt(node, picked.category, picked.prompt);
+    } catch (error) {
+        console.error("[PromptGenerator] Prompt selection failed:", error);
+        toast(String(error.message || error), { severity: "error", summary: "Prompts unavailable" });
+    } finally {
+        if (browserOpened) {
+            try {
+                await loadSystemPrompts(node);
+            } catch (error) {
+                console.warn("[PromptGenerator] Could not restore system prompts.", error);
+            }
+        }
+        pg.busy = false;
+    }
+}
+
+async function saveLibraryPrompt(node, withinAction = false) {
+    const pg = node._pg;
+    if (pg.busy && !withinAction) return null;
+    const text = String(findWidget(node, "prompt")?.value ?? "");
+    if (!text.trim()) {
+        toast("Write a prompt before saving it.");
+        return;
+    }
+    if (!withinAction) pg.busy = true;
+    try {
+        const library = await fetchLibrary(node);
+        const { category, name } = librarySelection(node);
+        const entry = libraryEntry(node, category, name);
+        const initialCategory = preferredLibraryCategory(node, category);
+        const initialName = name ? `${name} copy` : "New Prompt";
+        const draft = { category: initialCategory, name: initialName, text, thumbnail: entry?.thumbnail || null };
+        if (entry && typeof entry === "object") {
+            for (const key of ["loras_a", "loras_b", "loras_c", "loras_d", "trigger_words", "workflow_data", "nsfw", "negative_prompt"]) {
+                if (key in entry) draft[key] = entry[key];
+            }
+        }
+        if (entry) {
+            for (const key of ["trigger_words", ...(!draft.workflow_data ? ["loras_a", "loras_b", "loras_c", "loras_d"] : [])]) {
+                if (!(key in draft)) draft[key] = [];
+            }
+            if (entry && selectionIsNsfw(node)) draft.nsfw = true;
+        }
+        const saved = await openPromptBrowserForSave({
+            node,
+            currentCategory: initialCategory,
+            currentPrompt: initialCategory === category ? name : "",
+            title: "Save Prompt",
+            saveButtonText: "Save Prompt",
+            saveDraftHint: name
+                ? "A copy is named for you. Change the name to save a new prompt, or use an existing name to update it."
+                : "Choose a name for your prompt, or use an existing name to update it.",
+            namePlaceholder: "Prompt name",
+            initialName,
+            saveWithEditPanel: true,
+            saveMode: true,
+            showNSFWOnOpen: entry?.nsfw === true,
+            saveDraft: draft,
+            endpointPrefix: LIBRARY_ENDPOINT,
+            loadPromptsFn: managerLoaderWithInitialLibrary(library),
+            showAllCategoriesToggle: true,
+            onSave: async ({ category: target, name: saveName, text: editedText, thumbnail, ...edited }) => {
+                const promptName = String(saveName || "").trim();
+                const targetCategory = String(target || "").trim();
+                if (!promptName || !targetCategory) return { success: false, error: "Category and prompt name are required." };
+                const payload = {
+                    category: targetCategory,
+                    name: promptName,
+                    text: typeof editedText === "string" ? editedText : text,
+                    thumbnail,
+                    prompt_manager_v2: true,
+                };
+                for (const key of ["loras_a", "loras_b", "loras_c", "loras_d", "trigger_words", "workflow_data", "nsfw", "negative_prompt"]) {
+                    if (key in edited) payload[key] = edited[key];
+                }
+                if (!entry) {
+                    const targetEntry = libraryEntry(node, targetCategory, promptName);
+                    if (targetEntry && typeof targetEntry === "object") {
+                        for (const key of ["loras_a", "loras_b", "loras_c", "loras_d", "trigger_words", "workflow_data", "nsfw", "negative_prompt"]) {
+                            if (!(key in payload) && key in targetEntry) payload[key] = targetEntry[key];
+                        }
+                    }
+                }
+                const body = buildSavePromptRequestBodyForEndpoint(LIBRARY_ENDPOINT, payload);
+                const response = await api.fetchApi(`${LIBRARY_ENDPOINT}/save-prompt`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(body),
+                });
+                const result = await response.json();
+                if (!result?.success) return { success: false, error: result?.error || "Could not save the prompt." };
+                if (!result.prompts || typeof result.prompts !== "object") return { success: false, error: "The saved prompt library was not returned." };
+                node._pg.library = result.prompts;
+                rememberLibraryPrompt(node, targetCategory, promptName);
+                applyPromptText(node, entryText(libraryEntry(node, targetCategory, promptName)));
+                return { success: true, category: targetCategory, name: promptName };
+            },
+        });
+        if (saved?.success) pg.card.refresh();
+        return saved;
+    } catch (error) {
+        console.error("[PromptGenerator] Save failed:", error);
+        toast(String(error.message || error), { severity: "error", summary: "Could not save the prompt" });
+    } finally {
+        try {
+            await loadSystemPrompts(node);
+        } catch (error) {
+            console.warn("[PromptGenerator] Could not restore system prompts.", error);
+        }
+        if (!withinAction) pg.busy = false;
+    }
+}
+
+function libraryPromptBar(node) {
+    ensureCss();
+    const bar = el("div", "fbui-field");
+    const label = el("span");
+    const name = button("", { primary: true, onClick: () => browseLibraryPrompt(node) });
+    name.classList.add("pg-name");
+    name.append(label);
+    const save = button("", { icon: ICONS.save, title: "Save this prompt to Prompt Manager", onClick: () => saveLibraryPrompt(node) });
+    save.classList.add("pg-save");
+    save.setAttribute("aria-label", "Save current prompt");
+    const back = button("", { icon: ICONS.chevronLeft, title: "Previous saved prompt", onClick: () => stepLibraryPrompt(node, -1) });
+    const next = button("", { icon: ICONS.chevronRight, title: "Next saved prompt", onClick: () => stepLibraryPrompt(node, 1) });
+    const clear = button("", { icon: ICONS.close, title: "Clear the prompt", onClick: () => clearLibraryPrompt(node) });
+    bar.append(name, save, back, next, clear);
+    const control = {
+        element: bar,
+        sync() {
+            const { category, name: prompt } = librarySelection(node);
+            label.textContent = category && prompt ? `${category} : ${prompt}` : "Select a prompt";
+            save.classList.toggle("dirty", libraryIsDirty(node));
+            save.title = libraryIsDirty(node) ? "Unsaved changes: save this prompt to Prompt Manager" : "Save this prompt to Prompt Manager";
+            name.title = category && prompt
+                ? `${category} : ${prompt}\nClick to browse Prompt Manager`
+                : "Click to browse Prompt Manager";
+        },
+    };
+    node._pg.syncLibraryBar = () => control.sync();
+    return control;
+}
+
+// A multiline widget as the card's text area.
+function textPanel(name, placeholder) {
+    return (node, card) => {
+        const area = el("textarea", "fbui-text pg-text");
+        // Spelling and grammar underlines, as on Prompt Manager's prompt box.
+        area.spellcheck = true;
+        if (name === "prompt" && node._pg) node._pg.area = area;
+        const held = () => node._pg?.holdText === true;
+        area.addEventListener("input", () => {
+            if (held()) return;
+            card.setWidget(name, area.value, { settle: false });
+            if (name === "prompt") node._pg?.syncLibraryBar?.();
+        });
+        area.addEventListener("change", () => {
+            if (held()) return;
+            card.setWidget(name, area.value);
+        });
+        // Typing and selecting here must not drag the node or reach the canvas.
+        // Ctrl/Cmd+Up/Down is left for ComfyUI, which weights the selected words.
+        area.addEventListener("pointerdown", (event) => event.stopPropagation());
+        area.addEventListener("keydown", keepKeyInField);
+        return {
+            element: area,
+            sync(values) {
+                area.placeholder = typeof placeholder === "function" ? placeholder(values) : placeholder;
+                const shown = String(values[name] ?? "");
+                if (area.value !== shown && (held() || document.activeElement !== area)) area.value = shown;
+                const useInput = name === "prompt" && promptInputOn(node, values, "use_user_input");
+                area.readOnly = useInput;
+                area.classList.toggle("pg-source-ghost", useInput);
+            },
+        };
+    };
+}
+
+// ---------------------------------------------------------------- chips
+
+// A chip for a BOOLEAN widget: lit (the bright blue of an enabled choice)
+// while on, greyed while `active()` says it has no effect.
+function chip(node, card, name, { text, title, active = () => true }) {
+    const element = button(text, { grow: true, title, onClick: () => card.setWidget(name, !findWidget(node, name)?.value) });
+    return {
+        element,
+        sync() {
+            const live = active();
+            element.disabled = !live;
+            element.classList.toggle("primary", live && Boolean(findWidget(node, name)?.value));
+        },
+    };
+}
+
+function chipPair(...chips) {
+    return (node, card) => {
+        const built = chips.map(([name, options]) => chip(node, card, name, options(node)));
+        const field = el("div", "fbui-field");
+        field.style.cssText = TWO;
+        field.append(...built.map((item) => item.element));
+        return { element: field, sync: () => built.forEach((item) => item.sync()) };
+    };
+}
+
+// A model by its file name alone: no folder, no extension.
+const pathParts = (path) => String(path).split(/[\\/]/);
+const modelLabel = (value) => pathParts(value).pop().replace(/\.(gguf|safetensors)$/i, "");
+
+// Folder heading for a text encoder, the way Load Model groups a path:
+// "Krea2 / Edit" above the file name. A file sitting in text_encoders itself
+// goes under that folder name.
+const SELECT_DEFAULT = "(use default)";
+const SELECT_MODEL = "(select model)";
+const ENCODER_PLACEHOLDERS = new Set([SELECT_DEFAULT, SELECT_MODEL, "(Use Default)", "(Use Defaults)", "(Select Model)", "Select Default"]);
+
+function preferredNativeModel() {
+    const value = app?.ui?.settings?.getSettingValue?.("PromptManager.PreferredNativeModel");
+    const raw = value && typeof value === "object" ? (value.value ?? value.text ?? "") : value;
+    if (raw == null || raw === "" || raw === "(None)" || raw === "Default (auto-select)") return "";
+    return String(raw);
+}
+
+// The list is built when the node is created, which can be after the preference
+// was saved and before a settings refresh sees the node. Shape it here.
+function applyNativeEncoderChoices(node) {
+    const widget = findWidget(node, "text_encoder");
+    const options = widget?.options;
+    if (!options || typeof options.values === "function" || !Array.isArray(options.values)) return;
+    const models = options.values.filter((value) => value && !ENCODER_PLACEHOLDERS.has(value));
+    const placeholder = preferredNativeModel() ? SELECT_DEFAULT : SELECT_MODEL;
+    options.values = [placeholder, ...models];
+    if (widget.value == null || widget.value === "" || ENCODER_PLACEHOLDERS.has(widget.value)) widget.value = placeholder;
+    node._pg?.card?.refresh?.();
+}
+
+function watchNativePreference() {
+    if (watchNativePreference.installed || !app?.ui?.settings?.addEventListener) return;
+    watchNativePreference.installed = true;
+    app.ui.settings.addEventListener("PromptManager.PreferredNativeModel.change", () => {
+        const seen = new Set();
+        const walk = (graph) => {
+            if (!graph || seen.has(graph)) return;
+            seen.add(graph);
+            for (const node of graph.nodes ?? []) {
+                const kind = node?.comfyClass || node?.constructor?.comfyClass || node?.type;
+                if (kind === NODE_NAME) applyNativeEncoderChoices(node);
+                if (node?.subgraph) walk(node.subgraph);
+            }
+        };
+        walk(app.graph);
+    });
+}
+
+function encoderGroup(value) {
+    if (!value || ENCODER_PLACEHOLDERS.has(value)) return null;
+    return pathParts(value).slice(0, -1).join(" / ") || "text_encoders";
+}
+
+const isNative = (node) => findWidget(node, "engine")?.value === "native";
+
+// Each prompt-input toggle and the socket it reads.
+const PROMPT_INPUT_TOGGLES = { use_system_input: "input_system", use_user_input: "input_user" };
+
+function inputLinked(node, name) {
+    const slot = node.inputs?.findIndex((input) => input.name === name) ?? -1;
+    if (slot < 0) return false;
+    try {
+        if (node.graph && typeof node.isInputConnected === "function") return node.isInputConnected(slot);
+    } catch {
+        // Fall back to the slot's own link below.
+    }
+    return node.inputs[slot].link != null;
+}
+
+const promptInputOn = (node, values, toggle) => values[toggle] === true && inputLinked(node, PROMPT_INPUT_TOGGLES[toggle]);
+
+// A toggle whose input is not connected is switched off, so it never stays on unseen.
+function releaseUnlinkedPromptInputs(node) {
+    let changed = false;
+    for (const [toggle, input] of Object.entries(PROMPT_INPUT_TOGGLES)) {
+        const widget = findWidget(node, toggle);
+        if (widget?.value === true && !inputLinked(node, input)) {
+            widget.value = false;
+            changed = true;
+        }
+    }
+    if (changed) node._pg?.card?.refresh?.();
+}
+const customSampling = (values) => values.use_model_default_sampling === false;
+
+function migrateMaxLength(node) {
+    const widget = findWidget(node, "max_length");
+    if (widget?.value === 0) widget.value = 4096;
+}
+
+// ---------------------------------------------------------------- node
+
+function setupNode(node) {
+    ensureCss();
+    watchNativePreference();
+    applyNativeEncoderChoices(node);
+    const pg = { busy: false };
+    node._pg = pg;
+    hideWidget(findWidget(node, "system_prompt"));
+    pg.card = mountCard(node, {
+        minWidth: MIN_WIDTH,
+        rows: [
+            // Set and forget: folded under Options.
+            { group: "options", label: "Options" },
+            { group: "options", widget: "engine", label: "Engine", kind: "segment", labels: ENGINE_LABELS, titles: ENGINE_TITLES },
+            { group: "options", widget: "model", label: "Model", kind: "select", labels: modelLabel, when: (values) => values.engine !== "native" },
+            { group: "options", widget: "text_encoder", label: "Model", kind: "select", labels: modelLabel, groups: encoderGroup, when: (values) => values.engine === "native" },
+            {
+                group: "options",
+                label: "Output",
+                widgets: ["format_as_json", "enable_thinking"],
+                control: chipPair(
+                    ["format_as_json", () => ({ text: "JSON", title: "Format the output as structured JSON with a scene breakdown" })],
+                    ["enable_thinking", () => ({ text: "Thinking", title: "Let a model that can reason think first; its thoughts go to the thoughts output" })],
+                ),
+            },
+            {
+                group: "options",
+                label: "Prompt inputs",
+                widgets: ["use_system_input", "use_user_input"],
+                control: chipPair(
+                    ["use_system_input", (n) => ({ text: "System", title: "Use the system_prompt input instead of the selected system prompt (connect it to enable)", active: () => inputLinked(n, "input_system") })],
+                    ["use_user_input", (n) => ({ text: "User", title: "Use the user_prompt input instead of the prompt text area (connect it to enable)", active: () => inputLinked(n, "input_user") })],
+                ),
+            },
+            {
+                group: "options",
+                label: "Memory",
+                widgets: ["stop_server_after", "clear_vram_on_run"],
+                control: chipPair(
+                    ["stop_server_after", () => ({ text: "Unload after", title: "Stop the llama server, or drop the native model, when the run ends" })],
+                    ["clear_vram_on_run", (n) => ({ text: "Clear VRAM", title: "Free VRAM before and after a Llama run", active: () => !isNative(n) })],
+                ),
+            },
+            { group: "options", pair: ["seed", "control_after_generate"], label: "Seed" },
+            { group: "options", widget: "use_model_default_sampling", label: "Model sampling" },
+            { group: "options", widget: "temperature", label: "Temperature", when: customSampling },
+            { group: "options", pair: ["top_k", "top_p"], label: "Top K · P", when: customSampling },
+            { group: "options", pair: ["min_p", "repeat_penalty"], label: "Min P · Rep", when: customSampling },
+            { group: "options", widget: "context_size", label: "Context", when: (values) => values.engine !== "native" },
+            { group: "options", widget: "max_length", label: "Max length", when: (values) => values.engine === "native" },
+            { group: "options", widget: "gpu_device", label: "GPU", kind: "text", placeholder: "system default", when: (values) => values.engine !== "native" },
+            { group: "options", widget: "show_everything_in_console", label: "Show console" },
+            { panel: systemPromptBar, height: ROW_HEIGHT },
+            { panel: textPanel("prompt", "Enter prompt…"), grow: true, height: TEXT_MIN_HEIGHT, widgets: ["prompt"] },
+            { panel: libraryPromptBar, height: ROW_HEIGHT },
+        ],
+    });
+    fetchLibrary(node).catch((error) => console.warn("[PromptGenerator] Could not load Prompt Manager prompts.", error));
+    // The bar is a panel, so a new pick redraws the card here.
+    chainCallback(findWidget(node, "system_prompt"), "callback", () => pg.card.refresh());
+    helpBadge(node, GUIDE);
+    chainCallback(node, "onConnectionsChange", () => queueMicrotask(() => releaseUnlinkedPromptInputs(node)));
+    chainCallback(node, "onConfigure", () => {
+        queueMicrotask(() => releaseUnlinkedPromptInputs(node));
+        migrateMaxLength(node);
+        applyNativeEncoderChoices(node);
+        // Legacy labels such as "Enhance Prompt (Image)" migrate at once so an immediate queue never sends them.
+        const widget = findWidget(node, "system_prompt");
+        if (!String(widget?.value ?? "").includes(" / ")) {
+            const values = widget?.options?.values;
+            migrateSystemPrompt(node, Array.isArray(values) ? values : [], false);
+        }
+        // The combo's choices date from page load, so the value is checked against the live list.
+        loadSystemPrompts(node)
+            .then((prompts) => migrateSystemPrompt(node, getChoices(prompts), true))
+            .catch((error) => console.warn("[PromptGenerator] Could not refresh system prompts; keeping the saved selection.", error));
+    });
 }
 
 app.registerExtension({
-    name: "comfyui-prompt-manager.generator",
+    name: "comfyui-prompt-manager.generator-v2",
     async beforeRegisterNodeDef(nodeType, nodeData, app) {
-        // Make the Options node taller/wider by default so the system_prompt area is roomier
-        if (nodeData.name === "PromptGenOptions") {
-            const onNodeCreated = nodeType.prototype.onNodeCreated;
-            nodeType.prototype.onNodeCreated = function () {
-                const result = onNodeCreated?.apply(this, arguments);
-                migrateLegacyPromptGenOptionsWidgets(this);
-                // Model selection now lives on the Prompt Generator base node. The
-                // Options node's model widget is kept (hidden) purely so old workflows
-                // still load and pass their value through as a fallback.
-                const modelWidget = this.widgets?.find(w => w.name === "model");
-                if (modelWidget) {
-                    modelWidget.hidden = true;
-                    modelWidget.computeSize = () => [0, -4];
-                    if (modelWidget.inputEl) modelWidget.inputEl.style.display = "none";
-                }
-                // Set a default size (width x height)
-                try {
-                    this.setSize([400, 420]);
-                } catch (e) {
-                    // ignore if method unavailable
-                }
-                return result;
-            };
-            const onConfigureOpt = nodeType.prototype.onConfigure;
-            nodeType.prototype.onConfigure = function(info) {
-                const result = onConfigureOpt?.apply(this, arguments);
-                migrateLegacyPromptGenOptionsWidgets(this);
-                // Re-hide the legacy model widget on restore (tab switch / reload).
-                const modelWidget = this.widgets?.find(w => w.name === "model");
-                if (modelWidget) {
-                    modelWidget.hidden = true;
-                    modelWidget.computeSize = () => [0, -4];
-                    if (modelWidget.inputEl) modelWidget.inputEl.style.display = "none";
-                }
-                return result;
-            };
-            // Enforce sensible minimums when the user resizes the options node
-            const onResizeOpt = nodeType.prototype.onResize;
-            nodeType.prototype.onResize = function(size) {
-                size[0] = Math.max(300, size[0]);
-                return onResizeOpt ? onResizeOpt.apply(this, arguments) : size;
-            };
-        }
-
-        // Enforce minimum size for PromptGenerator node (no default size)
-        if (nodeData.name === "PromptGenerator") {
-           const onNodeCreated = nodeType.prototype.onNodeCreated;
-            nodeType.prototype.onNodeCreated = function () {
-                const result = onNodeCreated?.apply(this, arguments);
-                setupSystemPromptSelector(this);
-                // Set a default size (width x height) - taller to fit the UI comfortably
-                try {
-                    this.setSize([400, 600]);
-                } catch (e) {
-                    // ignore if method unavailable
-                }
-
-                // Darken + make the prompt widget read-only while a `prompt_input`
-                // link is connected (mirrors PromptManager's use_prompt_input UI).
-                const node = this;
-                const promptWidget = node.widgets?.find(w => w.name === "prompt");
-                const promptInputSlot = () => node.inputs?.find(i => i && i.name === "prompt_input");
-                const isPromptInputConnected = () => {
-                    const inp = promptInputSlot();
-                    return !!(inp && inp.link != null);
-                };
-
-                const applyPromptInputState = () => {
-                    setPromptTextLocked(promptWidget, isPromptInputConnected());
-                };
-                // Python echoes back the value it actually received on prompt_input
-                // (only when that input was connected) in the "executed" event.
-                // Display it here; when the key is absent, never touch the widget.
-                const prevOnConnectionsChange = node.onConnectionsChange;
-                node.onConnectionsChange = function () {
-                    const r = prevOnConnectionsChange?.apply(this, arguments);
-                    applyPromptInputState();
-                    return r;
-                };
-                const prevOnConfigure = node.onConfigure;
-                node.onConfigure = function () {
-                    const r = prevOnConfigure?.apply(this, arguments);
-                    applyPromptInputState();
-                    return r;
-                };
-                const prevOnExecuted = node.onExecuted;
-                node.onExecuted = function (output) {
-                    const r = prevOnExecuted?.apply(this, arguments);
-                    applyPromptInputState();
-                    const echoed = output && output.ui ? output.ui.prompt : null;
-                    if (Array.isArray(echoed) && typeof echoed[0] === "string" && echoed[0].length > 0) {
-                        promptWidget.value = echoed[0];
-                        if (promptWidget.inputEl) {
-                            promptWidget.inputEl.value = echoed[0];
-                        }
-                        node.setDirtyCanvas(true, true);
-                    }
-                    return r;
-                };
-
-                // Listen for incoming prompt_input text updates from the backend.
-                // This fires at the very start of execution, before the LLM call.
-                api.addEventListener("prompt-generator-update-text", (event) => {
-                    if (String(event.detail.node_id) === String(node.id)) {
-                        const incoming = event.detail.prompt || "";
-                        if (event.detail.has_prompt_input) {
-                            if (promptWidget) {
-                                promptWidget.value = incoming;
-                                if (promptWidget.inputEl) {
-                                    promptWidget.inputEl.value = incoming;
-                                }
-                                setPromptTextLocked(promptWidget, true);
-                            }
-                        } else {
-                            setPromptTextLocked(promptWidget, false);
-                        }
-                        node.serialize_widgets = true;
-                        app.graph.setDirtyCanvas(true, true);
-                    }
-                });
-
-                // Initial state.
-                applyPromptInputState();
-
-                return result;
-            };
-            const onResizeModel = nodeType.prototype.onResize;
-            nodeType.prototype.onResize = function(size) {
-                size[0] = Math.max(300, size[0]);
-                return onResizeModel ? onResizeModel.apply(this, arguments) : size;
-            };
+        if (nodeData.name === NODE_NAME) {
+            hideInputsInDef(nodeData, ["system_prompt", "prompt", "engine", "model", "text_encoder", "format_as_json", "enable_thinking", "stop_server_after", "clear_vram_on_run", "seed", ...GENERATOR_SETTINGS]);
+            chainCallback(nodeType.prototype, "onNodeCreated", function () {
+                setupNode(this);
+                this.setSize([420, 520]);
+            });
         }
     }
 });

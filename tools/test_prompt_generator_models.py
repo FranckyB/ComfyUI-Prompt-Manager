@@ -72,15 +72,6 @@ class PromptGeneratorModelTests(unittest.TestCase):
         self.generator.get_server_port = staticmethod(lambda: 1234)
         self.real_start_server = self.generator.start_server
         self.generator.start_server = staticmethod(self.capture_model)
-        self.generator._generate_via_ollama = staticmethod(
-            lambda **kwargs: self.capture_model(kwargs["model_to_use"])
-        )
-        self.ollama_models = ["default:latest", "selected:latest"]
-        ollama = types.ModuleType("model_tests.py.ollama_wrapper")
-        ollama.discover_ollama_models = lambda preferences: (self.ollama_models, "test discovery")
-        self.module_patch = patch.dict(sys.modules, {ollama.__name__: ollama})
-        self.module_patch.start()
-        self.addCleanup(self.module_patch.stop)
 
     @staticmethod
     def capture_model(model, *args, **kwargs):
@@ -126,26 +117,6 @@ class PromptGeneratorModelTests(unittest.TestCase):
         self.models.clear()
         with self.assertRaisesRegex(RuntimeError, "No models found"):
             self.selected_model(model="deleted.gguf")
-
-    def test_missing_ollama_model_uses_preferred_and_logs(self):
-        self.preferences.update(llm_backend="ollama", preferred_model="default:latest")
-        self.assertEqual(self.selected_model(model="deleted:latest"), "default:latest")
-        self.assert_fallback_logged("deleted:latest")
-
-    def test_ollama_untagged_alias_is_preserved(self):
-        self.preferences.update(llm_backend="ollama", preferred_model="default:latest")
-        self.assertEqual(self.selected_model(model="selected"), "selected")
-        self.assertFalse(any("falling back" in line for line in self.logs))
-
-    def test_ollama_missing_preferred_uses_discovered_model(self):
-        self.preferences.update(llm_backend="ollama", preferred_model="also-deleted:latest")
-        self.assertEqual(self.selected_model(model="deleted:latest"), "default:latest")
-
-    def test_no_ollama_models_still_reports_actionable_error(self):
-        self.preferences["llm_backend"] = "ollama"
-        self.ollama_models.clear()
-        with self.assertRaisesRegex(RuntimeError, "No Ollama model available"):
-            self.selected_model(model="deleted:latest")
 
     def test_clip_generation_does_not_validate_external_models(self):
         self.generator._generate_via_clip = staticmethod(lambda **kwargs: ("clip result", ""))

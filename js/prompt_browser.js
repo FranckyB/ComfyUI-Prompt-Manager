@@ -1,31 +1,83 @@
 import { createPromptBrowserEditPanel, getPromptTypeChoices } from "./prompt_browser_edit.js";
+import { PM_UI_PALETTE } from "./ui_palette.js";
+import { formDialog } from "./pm_dialogs.js";
+import { api } from "../../scripts/api.js";
+import { button, ICONS } from "./fbui/controls.js";
+import { el } from "./fbui/dom.js";
+import { confirm, openMenu, openModal, prompt } from "./fbui/modal.js";
+import { ensureKitCss, FONT, RADIUS, RADIUS_CARD, ROW_HEIGHT, T, themePackElement, Z_MENU, Z_MODAL } from "./fbui/theme.js";
+import { readClipboardImageFile, resizeImageToThumbnail } from "./prompt_thumbnail_clipboard.js";
 import {
     buildSavePromptRequestBodyForEndpoint,
     getCategoryPromptEntriesForEndpoint,
     getCategoryPromptEntryForEndpoint,
     isHiddenPromptEntryKey,
+    SYSTEM_PROMPTS_ENDPOINT_PREFIX,
 } from "./prompt_store_adapters.js";
 
 let app = null;
-let UI = {
-    overlay: "hsl(0 0% 0% / 0.8)",
-    panel: "hsl(216 11% 15%)",
-    panelBorder: "hsl(216 20% 65% / 0.24)",
-    sectionBorder: "hsl(216 20% 65% / 0.20)",
-    inputBg: "hsl(220 15% 10%)",
-    inputBorder: "hsl(218 10% 41%)",
-    buttonBg: "hsl(219 16% 18%)",
-    cardBg: "hsl(219 16% 18%)",
-    accentSoft: "hsl(208 73% 57% / 0.16)",
-    accentBorder: "hsl(208 73% 57% / 0.65)",
-};
+let UI = PM_UI_PALETTE;
 
 let DEFAULT_THUMBNAIL = "";
+
+// The browser's own stylesheet on the kit tokens (injected once).
+const BROWSER_CSS_ID = "pm-browser-css-v1";
+function ensurePromptBrowserCss() {
+    ensureKitCss();
+    if (document.getElementById(BROWSER_CSS_ID)) return;
+    const style = document.createElement("style");
+    style.id = BROWSER_CSS_ID;
+    style.textContent = `
+@keyframes pm-spin{to{transform:rotate(360deg)}}
+.pm-spin{flex:none;width:16px;height:16px;box-sizing:border-box;border:2.5px solid ${T.brand};border-top-color:transparent;border-radius:50%;animation:pm-spin 1s linear infinite}
+.pm-progress{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:${Z_MENU};display:flex;align-items:center;gap:10px;min-width:320px;max-width:min(560px,90vw);padding:12px 12px 12px 16px;box-sizing:border-box;border:1px solid ${T.plateEdge};border-radius:${RADIUS_CARD}px;background:${T.panel};box-shadow:0 12px 40px rgba(0,0,0,.6);color:${T.inkSoft};font:13px ${FONT}}
+.pm-progress .text{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.pm-browser{position:fixed;top:50%;transform:translateY(-50%);z-index:${Z_MODAL};max-height:95vh;display:flex;flex-direction:column;padding:16px;border:1px solid ${T.plateEdge};border-radius:${RADIUS_CARD}px;background:${T.panel};box-shadow:0 12px 40px rgba(0,0,0,.6);color:${T.inkSoft};font:12px ${FONT};user-select:none;-webkit-user-select:none}
+.pm-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid ${T.rule}}
+.pm-head .title{color:${T.ink};font:600 15px ${FONT}}
+.pm-controls{display:flex;align-items:center;gap:6px;margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid ${T.rule}}
+.pm-controls .fbui-btn{white-space:nowrap}
+.pm-search{flex:1;min-width:0;display:flex;align-items:center;gap:4px;height:${ROW_HEIGHT}px;padding:0 3px 0 8px;border-radius:${RADIUS}px;background:${T.fill}}
+.pm-search .lead{display:grid;color:${T.faint}}
+.pm-search .fbui-text{flex:1;min-width:0;height:100%;padding:0;border:none;background:transparent;user-select:text;-webkit-user-select:text}
+.pm-viewgroup{display:flex;gap:2px}
+.pm-categories{flex:none;display:flex;gap:8px;margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid ${T.rule}}
+.pm-category-controls{display:flex;gap:6px;flex:none;align-items:flex-start}
+.pm-tabs{display:flex;flex-wrap:wrap;align-content:flex-start;gap:4px;flex:1;min-width:0;max-height:${ROW_HEIGHT * 3 + 8}px;overflow-x:hidden;overflow-y:auto;scrollbar-width:thin;scrollbar-color:${T.fill} transparent}
+.pm-tab{flex:none;height:${ROW_HEIGHT}px;padding:0 12px;border:1px solid transparent;border-radius:${RADIUS}px;background:${T.fill};color:${T.label};font:500 12px ${FONT};white-space:nowrap;cursor:pointer}
+.pm-tab:hover{background:${T.fillHover};color:${T.ink}}
+.pm-tab.on{background:${T.brandSoftHover};border-color:${T.brand};color:${T.ink}}
+.pm-tab.nsfw:not(.on){border-color:${T.danger}}
+.pm-divider{flex:none;width:1px;align-self:stretch;margin:0 2px;background:${T.rule}}
+.pm-grid{display:grid;align-content:start;padding:4px 0}
+.pm-empty{grid-column:1/-1;padding:40px;color:${T.faint};font-style:italic;text-align:center}
+.pm-card{position:relative;display:flex;flex-direction:column;align-items:center;padding:6px;border:2px solid transparent;border-radius:${RADIUS_CARD - 2}px;background:${T.plate};cursor:pointer;transition:background .12s,border-color .12s}
+.pm-card:hover{background:${T.fill};border-color:${T.plateEdge}}
+.pm-card.on{background:${T.brandSoftHover};border-color:${T.brand}}
+.pm-card.blank{justify-content:center;border-style:dashed;border-color:${T.plateEdge}}
+.pm-thumb{flex:none;border-radius:${RADIUS}px;background:${T.card} center/cover no-repeat}
+.pm-thumb.blank{display:flex;align-items:center;justify-content:center;box-sizing:border-box;border:1px dashed ${T.plateEdge};color:${T.faint};line-height:1}
+.pm-name{width:100%;margin-top:6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:center;color:${T.inkSoft};font-size:12px}
+.pm-badges{position:absolute;top:4px;right:4px;z-index:1;display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.pm-badge-nsfw{padding:1px 4px;border-radius:3px;background:${T.danger};color:${T.ink};font:700 8px/1.2 ${FONT}}
+.pm-kind{display:grid;place-items:center;width:14px;height:14px;border-radius:50%;color:${T.ink};font:700 9px/1 ${FONT}}
+.pm-badges.corner{top:auto;right:-2px;bottom:-2px}
+.pm-badges.corner .pm-kind{width:12px;height:12px;font-size:8px}
+.pm-list{display:flex;flex-direction:column;position:relative}
+.pm-row{display:grid;align-items:center;padding:0 8px;border-radius:${RADIUS}px;cursor:pointer;transition:background .1s}
+.pm-row:hover{background:${T.fill}}
+.pm-row.on{background:${T.brandSoftHover};box-shadow:inset 0 0 0 1px ${T.brand}}
+.pm-row-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:${T.ink};font-size:13px}
+.thumbnail-grid-container::-webkit-scrollbar{display:none}
+.category-scroll-bar::-webkit-scrollbar{width:6px}
+.category-scroll-bar::-webkit-scrollbar-track,.pm-type-rail-list::-webkit-scrollbar-track,.category-scroll-bar::-webkit-scrollbar-corner{background:transparent}
+.category-scroll-bar::-webkit-scrollbar-thumb,.pm-type-rail-list::-webkit-scrollbar-thumb{background:${T.fill};border-radius:3px}
+.category-scroll-bar::-webkit-scrollbar-thumb:hover,.pm-type-rail-list::-webkit-scrollbar-thumb:hover{background:${T.fillHover}}
+.pm-type-rail-list::-webkit-scrollbar{width:6px}
+`;
+    document.head.append(style);
+}
 let loadPrompts = async () => ({});
-let showInfo = async () => {};
-let showConfirm = async () => false;
-let showRenameCategoryDialog = async () => null;
-let showNewCategoryDialog = async () => null;
 let ensureThumbnailRenderSelection = async () => null;
 let resolveThumbnailFallbackBase = async () => null;
 let generateThumbnailForPrompt = async () => null;
@@ -91,6 +143,18 @@ function _formatThumbnailPromptText(text, promptData) {
     return `(${trimmed}:${strength.toFixed(15).replace(/\.?0+$/, "")})`;
 }
 
+// System prompts are instructions, not image descriptions, so their thumbnail is a title card.
+function _buildTitleCardThumbnailPrompt(promptName) {
+    const title = String(promptName || "").replace(/["“”]/g, "'").replace(/\s+/g, " ").trim() || "Untitled";
+    return [
+        `A clean minimalist typographic title card. The only text on the card is "${title}",`,
+        "spelled exactly, written in large bold modern sans-serif lettering, perfectly centered and crisp.",
+        'Text in white, on a single line, flat black background.',
+        "sleek app-icon poster design, high contrast, sharp edges, balanced negative space, vector graphic style.",
+        "No other words, no letters besides the title, no people, no photos, no logos, no watermark.",
+    ].join(" ");
+}
+
 let _thumbQueueTotal = 0;
 let _thumbQueueDone = 0;
 let _thumbQueueFailed = 0;
@@ -144,167 +208,58 @@ function typeSafeTruncate(value, maxLength) {
     return `${text.slice(0, Math.max(0, limit - 1))}…`;
 }
 
-function showTextInputDialog(title, message, defaultValue = "", useOverlay = false) {
+function showTextInputDialog(title, message, defaultValue = "") {
+    return prompt({ title, message, value: String(defaultValue || "") });
+}
+
+// The browser's message, confirm and category dialogs, on the kit modal.
+function showInfo(title, message) {
     return new Promise((resolve) => {
-        const overlay = document.createElement("div");
-        overlay.style.cssText = `
-            position: fixed;
-            inset: 0;
-            background: rgba(0,0,0,0.7);
-            z-index: 9999;
-        `;
-
-        const dialog = document.createElement("div");
-        dialog.style.cssText = `
-            position: fixed;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            background: #222;
-            border: 2px solid #444;
-            border-radius: 8px;
-            padding: 20px;
-            z-index: 10000;
-            min-width: 320px;
-            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
-        `;
-
-        dialog.innerHTML = `
-            <div style="margin-bottom: 15px; font-size: 16px; font-weight: bold; color: #fff;">${title}</div>
-            <div style="margin-bottom: 6px; color: #aaa; font-size: 12px;">${message}</div>
-            <input type="text" value="${String(defaultValue || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}" style="width: 100%; padding: 8px; margin-bottom: 15px; background: #333; border: 1px solid #555; color: #fff; border-radius: 4px; font-size: 14px; box-sizing: border-box;" />
-            <div style="display: flex; gap: 10px; justify-content: flex-end;">
-                <button class="cancel-btn" style="padding: 8px 16px; background: #555; color: #fff; border: none; border-radius: 4px; cursor: pointer;">Cancel</button>
-                <button class="ok-btn" style="padding: 8px 16px; background: #0a0; color: #fff; border: none; border-radius: 4px; cursor: pointer;">OK</button>
-            </div>
-        `;
-
-        const input = dialog.querySelector("input");
-        const okBtn = dialog.querySelector(".ok-btn");
-        const cancelBtn = dialog.querySelector(".cancel-btn");
-
-        const cleanup = () => {
-            if (overlay.parentNode) document.body.removeChild(overlay);
-            if (dialog.parentNode) document.body.removeChild(dialog);
-        };
-
-        const handleOk = () => {
-            resolve(String(input?.value || ""));
-            cleanup();
-        };
-
-        const handleCancel = () => {
-            resolve(null);
-            cleanup();
-        };
-
-        okBtn.onclick = handleOk;
-        cancelBtn.onclick = handleCancel;
-        overlay.onclick = handleCancel;
-        input.onkeydown = (event) => {
-            if (event.key === "Enter") handleOk();
-            if (event.key === "Escape") handleCancel();
-        };
-
-        if (useOverlay) {
-            document.body.appendChild(overlay);
-        }
-        document.body.appendChild(dialog);
-        input.focus();
-        input.select();
+        const text = el("div", "", message);
+        text.style.cssText = "max-width:420px;line-height:1.45;white-space:pre-wrap";
+        const dialog = openModal({
+            title,
+            body: text,
+            footer: button("OK", { primary: true, onClick: () => dialog.close() }),
+            onClose: () => resolve(),
+        });
     });
 }
 
-function showNewPromptGroupDialog(useOverlay = false) {
-    return new Promise((resolve) => {
-        const overlay = document.createElement("div");
-        overlay.style.cssText = `
-            position: fixed;
-            inset: 0;
-            background: rgba(0,0,0,0.7);
-            z-index: 9999;
-        `;
+function showConfirm(title, message, confirmText = "Delete", { danger = true } = {}) {
+    return confirm({ title, message, confirmText, danger });
+}
 
-        const dialog = document.createElement("div");
-        dialog.style.cssText = `
-            position: fixed;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            background: #222;
-            border: 2px solid #444;
-            border-radius: 8px;
-            padding: 20px;
-            z-index: 10000;
-            width: min(380px, calc(100vw - 36px));
-            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
-            color: #fff;
-        `;
+function showNewCategoryDialog() {
+    return formDialog({
+        title: "New Category",
+        confirmText: "Create",
+        fields: [
+            { key: "name", label: "Category name" },
+            { key: "nsfw", label: "Mark as NSFW", type: "check" },
+        ],
+    });
+}
 
-        dialog.innerHTML = `
-            <div style="margin-bottom: 15px; font-size: 16px; font-weight: bold; color: #fff;">New Prompt Group</div>
-            <div style="margin-bottom: 6px; color: #aaa; font-size: 12px;">Prompt group name</div>
-            <input class="pm-group-name" type="text" value="" style="width: 100%; padding: 8px; margin-bottom: 12px; background: #333; border: 1px solid #555; color: #fff; border-radius: 4px; font-size: 14px; box-sizing: border-box;" />
-            <div style="margin-bottom: 6px; color: #aaa; font-size: 12px;">Starting category</div>
-            <input class="pm-category-name" type="text" value="" style="width: 100%; padding: 8px; margin-bottom: 15px; background: #333; border: 1px solid #555; color: #fff; border-radius: 4px; font-size: 14px; box-sizing: border-box;" />
-            <div style="display: flex; gap: 10px; justify-content: flex-end;">
-                <button class="cancel-btn" style="padding: 8px 16px; background: #555; color: #fff; border: none; border-radius: 4px; cursor: pointer;">Cancel</button>
-                <button class="ok-btn" style="padding: 8px 16px; background: #0a0; color: #fff; border: none; border-radius: 4px; cursor: pointer;">Create</button>
-            </div>
-        `;
+// Rename a category; for the composer, also move it to another prompt group.
+async function showRenameCategoryDialog(title, message, categories, defaultCategory, options = {}) {
+    const groupOptions = Array.isArray(options.groupOptions) && options.groupOptions.length ? options.groupOptions : null;
+    const defaultGroup = String(options.defaultGroupValue || groupOptions?.[0]?.value || "");
+    const fields = [{ key: "newCategory", label: message, value: defaultCategory }];
+    if (groupOptions) fields.push({ key: "typeFile", label: "Prompt Group", type: "select", options: groupOptions, value: defaultGroup });
+    const result = await formDialog({ title, fields });
+    if (!result) return null;
+    return { oldCategory: String(defaultCategory || ""), newCategory: result.newCategory, typeFile: result.typeFile || defaultGroup };
+}
 
-        const groupInput = dialog.querySelector(".pm-group-name");
-        const categoryInput = dialog.querySelector(".pm-category-name");
-        const okBtn = dialog.querySelector(".ok-btn");
-        const cancelBtn = dialog.querySelector(".cancel-btn");
-
-        const cleanup = () => {
-            if (overlay.parentNode) document.body.removeChild(overlay);
-            if (dialog.parentNode) document.body.removeChild(dialog);
-        };
-
-        const handleOk = () => {
-            resolve({
-                groupName: String(groupInput?.value || ""),
-                categoryName: String(categoryInput?.value || ""),
-            });
-            cleanup();
-        };
-
-        const handleCancel = () => {
-            resolve(null);
-            cleanup();
-        };
-
-        okBtn.onclick = handleOk;
-        cancelBtn.onclick = handleCancel;
-        overlay.onclick = handleCancel;
-        groupInput.onkeydown = (event) => {
-            if (event.key === "Enter") {
-                event.preventDefault();
-                categoryInput.focus();
-                categoryInput.select();
-            } else if (event.key === "Escape") {
-                event.preventDefault();
-                handleCancel();
-            }
-        };
-        categoryInput.onkeydown = (event) => {
-            if (event.key === "Enter") {
-                event.preventDefault();
-                handleOk();
-            } else if (event.key === "Escape") {
-                event.preventDefault();
-                handleCancel();
-            }
-        };
-
-        if (useOverlay) {
-            document.body.appendChild(overlay);
-        }
-        document.body.appendChild(dialog);
-        groupInput.focus();
-        groupInput.select();
+function showNewPromptGroupDialog() {
+    return formDialog({
+        title: "New Prompt Group",
+        confirmText: "Create",
+        fields: [
+            { key: "groupName", label: "Prompt group name" },
+            { key: "categoryName", label: "Starting category" },
+        ],
     });
 }
 
@@ -383,10 +338,6 @@ export function configurePromptBrowserDeps(deps = {}) {
     if (typeof deps.DEFAULT_THUMBNAIL === "string") DEFAULT_THUMBNAIL = deps.DEFAULT_THUMBNAIL;
 
     if (typeof deps.loadPrompts === "function") loadPrompts = deps.loadPrompts;
-    if (typeof deps.showInfo === "function") showInfo = deps.showInfo;
-    if (typeof deps.showConfirm === "function") showConfirm = deps.showConfirm;
-    if (typeof deps.showRenameCategoryDialog === "function") showRenameCategoryDialog = deps.showRenameCategoryDialog;
-    if (typeof deps.showNewCategoryDialog === "function") showNewCategoryDialog = deps.showNewCategoryDialog;
     if (typeof deps.ensureThumbnailRenderSelection === "function") ensureThumbnailRenderSelection = deps.ensureThumbnailRenderSelection;
     if (typeof deps.resolveThumbnailFallbackBase === "function") resolveThumbnailFallbackBase = deps.resolveThumbnailFallbackBase;
     if (typeof deps.generateThumbnailForPrompt === "function") generateThumbnailForPrompt = deps.generateThumbnailForPrompt;
@@ -406,60 +357,57 @@ export function configurePromptBrowserDeps(deps = {}) {
     _syncThumbnailRenderState();
 }
 
+// The thumbnail queue's toast: a spinner, "Generating i / n: name" and a
+// button that cancels what is left.
 function _ensureThumbQueueProgress() {
     if (_thumbQueueProgress) return;
 
     _thumbQueueCancelled = false;
-    const progress = document.createElement("div");
-    progress.style.cssText = `
-        position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
-        background: #222; border: 2px solid #4CAF50; border-radius: 8px;
-        padding: 14px 16px; z-index: 10000; color: #fff; font-size: 14px;
-        box-shadow: 0 4px 20px rgba(0,0,0,0.5); min-width: 320px;
-    `;
-
-    const progressRow = document.createElement("div");
-    progressRow.style.cssText = `
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 14px;
-    `;
-
-    const cancelBtn = document.createElement("button");
-    cancelBtn.textContent = "✕";
-    cancelBtn.title = "Cancel remaining thumbnails";
-    cancelBtn.style.cssText = `
-        width: 24px; height: 24px; line-height: 22px;
-        border-radius: 6px; border: 1px solid #666;
-        background: #2f2f2f; color: #eee;
-        cursor: pointer; font-size: 14px; padding: 0;
-        display: flex; align-items: center; justify-content: center;
-        flex-shrink: 0;
-    `;
-    cancelBtn.onclick = () => {
+    ensurePromptBrowserCss();
+    const progress = el("div", "pm-progress");
+    themePackElement(progress);
+    const spinner = el("span", "pm-spin");
+    const text = el("span", "text");
+    const cancelBtn = button("", { icon: ICONS.close, small: true, title: "Cancel the remaining thumbnails", onClick: () => {
         _thumbQueueCancelled = true;
         cancelBtn.disabled = true;
-        cancelBtn.style.opacity = "0.6";
-        cancelBtn.style.cursor = "default";
-        cancelBtn.title = "Cancelling...";
-    };
+        cancelBtn.title = "Cancelling…";
+    } });
+    progress.append(spinner, text, cancelBtn);
+    document.body.append(progress);
 
-    const progressText = document.createElement("div");
-    progressText.style.cssText = `display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;`;
-    progressText.innerHTML = `
-        <div style="width: 18px; height: 18px; border: 3px solid #4CAF50; border-top-color: transparent; border-radius: 50%; animation: thumb-spin 1s linear infinite; flex-shrink: 0;"></div>
-        <span style="line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"></span>
-    `;
-    progressRow.appendChild(progressText);
-    progressRow.appendChild(cancelBtn);
-    progress.appendChild(progressRow);
-    const styleEl = document.createElement("style");
-    styleEl.textContent = `@keyframes thumb-spin { to { transform: rotate(360deg); } }`;
-    progress.appendChild(styleEl);
-    document.body.appendChild(progress);
+    _thumbQueueProgress = { root: progress, text, cancelBtn };
+}
 
-    _thumbQueueProgress = { root: progress, text: progressText.querySelector("span"), cancelBtn };
+// One thumbnail into the shared queue (the toast counts it). Resolves to
+// { value } with what make() returned, or { error }; null value when
+// cancelled. Never rejects, so the queue keeps going.
+function queueThumbnail(name, make) {
+    _thumbQueueTotal++;
+    _ensureThumbQueueProgress();
+    _updateThumbQueueProgress(name);
+    return new Promise((resolve) => {
+        _thumbQueuePromiseChain = _thumbQueuePromiseChain.then(async () => {
+            try {
+                if (_thumbQueueCancelled) {
+                    _thumbQueueDone++;
+                    resolve({ value: null });
+                    return;
+                }
+                _updateThumbQueueProgress(name);
+                const value = await make();
+                _thumbQueueDone++;
+                resolve({ value });
+            } catch (e) {
+                const error = e instanceof Error ? e : new Error(e == null ? "Thumbnail generation failed." : String(e));
+                console.error(`[ThumbnailGen] Failed for "${name}":`, error);
+                _thumbQueueFailed++;
+                resolve({ error });
+            } finally {
+                if (_thumbQueueDone + _thumbQueueFailed >= _thumbQueueTotal) _finishThumbQueueProgress();
+            }
+        });
+    });
 }
 
 function _updateThumbQueueProgress(currentName) {
@@ -480,24 +428,6 @@ function _finishThumbQueueProgress() {
     _thumbQueueFailed = 0;
     _thumbQueueCancelled = false;
     _thumbQueuePromiseChain = Promise.resolve();
-}
-
-async function logThumbnailToServer(category, name, seed, prompt, mode) {
-    try {
-        await fetch("/prompt-manager/log-thumbnail", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                category: category,
-                name: name,
-                seed: seed,
-                prompt: prompt,
-                mode: mode,
-            })
-        });
-    } catch (e) {
-        console.error("[PromptBrowser] Failed to log thumbnail to server:", e);
-    }
 }
 
 async function _generateThumbnailForBrowserCategory(node, category, promptName, onUpdate, options = {}) {
@@ -538,23 +468,25 @@ async function _generateThumbnailForBrowserCategory(node, category, promptName, 
         promptData.__pm_generation_mode = String(generationMode || "image").trim().toLowerCase() || "image";
     }
 
-    const categoryBasePrompt = getCategoryBasePrompt(node, category);
-    const categoryPromptPrefix = getCategoryPromptPrefix(node, category);
-    const prefixedPromptText = prependCategoryPromptPrefix(
-        categoryPromptPrefix,
-        _formatThumbnailPromptText(promptData.prompt || promptName || "", promptData)
-    );
-    const promptText = [String(categoryBasePrompt || "").trim(), prefixedPromptText]
-        .filter(Boolean)
-        .join(" ");
+    let promptText;
+    let categoryBasePrompt = "";
+    if (endpointPrefix === SYSTEM_PROMPTS_ENDPOINT_PREFIX) {
+        promptText = _buildTitleCardThumbnailPrompt(promptName);
+    } else {
+        categoryBasePrompt = getCategoryBasePrompt(node, category);
+        const categoryPromptPrefix = getCategoryPromptPrefix(node, category);
+        const prefixedPromptText = prependCategoryPromptPrefix(
+            categoryPromptPrefix,
+            _formatThumbnailPromptText(promptData.prompt || promptName || "", promptData)
+        );
+        promptText = [String(categoryBasePrompt || "").trim(), prefixedPromptText]
+            .filter(Boolean)
+            .join(" ");
+    }
 
-    const isComposerManager = endpointPrefix === "/prompt-manager/compose";
     const numericSeed = Number(staticSeed);
     const staticSeedForRun = Number.isFinite(numericSeed) ? Math.trunc(numericSeed) : 42;
 
-    console.log(`[ThumbnailGen] Preparing thumbnail for "${category}/${promptName}" | seed=${staticSeedForRun ?? "random"}`);
-    console.log(`[ThumbnailGen] Effective prompt text: ${promptText}`);
-    logThumbnailToServer(category, promptName, staticSeedForRun, promptText, isComposerManager ? "composer" : "pma");
 
     const activeRenderSelection = providedRenderSelection || (
         (_thumbnailRenderFamily && _thumbnailRenderModel)
@@ -631,7 +563,7 @@ async function saveThumbnailEntry(node, category, promptName, thumbnail, endpoin
         const composerCategory = endpointPrefix === "/prompt-manager/compose"
             ? getComposerCategoryRequestIdentity(node, category)
             : null;
-        const response = await fetch(url, {
+        const response = await api.fetchApi(url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -673,7 +605,7 @@ async function deletePromptEntry(node, category, promptName, endpointPrefix = "/
         const composerCategory = endpointPrefix === "/prompt-manager/compose"
             ? getComposerCategoryRequestIdentity(node, category)
             : null;
-        const response = await fetch(`${endpointPrefix}/delete-prompt`, {
+        const response = await api.fetchApi(`${endpointPrefix}/delete-prompt`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -692,38 +624,6 @@ async function deletePromptEntry(node, category, promptName, endpointPrefix = "/
         console.error("[PromptBrowser] Error deleting prompt:", error);
         await showInfo("Error", "Failed to delete prompt");
     }
-}
-
-function resizeImageToThumbnail(file, minSize = 200) {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-            const img = new Image();
-            img.onload = () => {
-                let width = img.width;
-                let height = img.height;
-                const minDim = Math.min(width, height);
-
-                if (minDim > minSize) {
-                    const scale = minSize / minDim;
-                    width = Math.round(width * scale);
-                    height = Math.round(height * scale);
-                }
-
-                const canvas = document.createElement('canvas');
-                canvas.width = width;
-                canvas.height = height;
-                const ctx = canvas.getContext('2d');
-                ctx.drawImage(img, 0, 0, width, height);
-
-                resolve(canvas.toDataURL('image/jpeg', 0.85));
-            };
-            img.onerror = reject;
-            img.src = e.target.result;
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-    });
 }
 
 function resizeImageToCoverDataUrl(file, outputSize = 64, outputType = "image/png", quality = 0.92) {
@@ -764,25 +664,13 @@ function resizeImageToCoverDataUrl(file, outputSize = 64, outputType = "image/pn
     });
 }
 
-async function readClipboardImageFile() {
-    const items = await navigator.clipboard.read();
-    for (const item of items) {
-        for (const type of item.types) {
-            if (!type.startsWith("image/")) continue;
-            const blob = await item.getType(type);
-            return new File([blob], "clipboard-image", { type: blob.type || type });
-        }
-    }
-    return null;
-}
-
 function _attachThumbnailDropHandlers(element, node, category, promptName, onUpdate, endpointPrefix = "/prompt-manager-advanced") {
     element.addEventListener("dragover", (e) => {
         const hasFiles = Array.from(e.dataTransfer?.types || []).includes("Files");
         if (!hasFiles) return;
         e.preventDefault();
         e.stopPropagation();
-        element.style.outline = "2px dashed #4CAF50";
+        element.style.outline = `2px dashed ${T.brand}`;
         element.style.outlineOffset = "2px";
     });
     element.addEventListener("dragleave", (e) => {
@@ -807,7 +695,6 @@ function _attachThumbnailDropHandlers(element, node, category, promptName, onUpd
                 "Replace Thumbnail",
                 `"${promptName}" already has a thumbnail. Do you want to replace it with the dropped image?`,
                 "Replace",
-                "#c00"
             );
             if (!confirmed) return;
         }
@@ -823,315 +710,46 @@ function _attachThumbnailDropHandlers(element, node, category, promptName, onUpd
     });
 }
 
-function buildDialogSelectOptionsHtml(items, selectedValue) {
-    return (items || []).map((item) => {
-        const isObject = item && typeof item === "object";
-        const value = String(isObject ? item.value : item || "");
-        const label = String(isObject ? item.label : item || "");
-        const selected = value === String(selectedValue || "") ? " selected" : "";
-        return `<option value="${value}"${selected}>${label}</option>`;
-    }).join("");
+// The Prompt Group select (composer) and the Category select that follows it.
+function categoryFields(categories, defaultCategory, options) {
+    const groupOptions = Array.isArray(options.groupOptions) && options.groupOptions.length ? options.groupOptions : null;
+    const categoriesByGroup = options.categoriesByGroup && typeof options.categoriesByGroup === "object" ? options.categoriesByGroup : null;
+    const defaultGroup = String(options.defaultGroupValue || groupOptions?.[0]?.value || "");
+    const fields = [];
+    if (groupOptions) fields.push({ key: "typeFile", label: "Prompt Group", type: "select", options: groupOptions, value: defaultGroup });
+    fields.push({
+        key: "category",
+        label: options.categoryLabel || "Category",
+        type: "select",
+        value: String(defaultCategory || ""),
+        options: (values) => (categoriesByGroup ? categoriesByGroup[values.typeFile ?? defaultGroup] || [] : categories || []),
+    });
+    return { fields, defaultGroup };
 }
 
-function showPromptWithCategoryDialog(title, defaultName, categories, defaultCategory, options = {}) {
-    return new Promise((resolve) => {
-        const useOverlay = options.useOverlay === true;
-        const overlay = document.createElement("div");
-        overlay.style.cssText = `
-            position: fixed;
-            top: 0;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            background: rgba(0,0,0,0.7);
-            z-index: 10000;
-        `;
-
-        const dialog = document.createElement("div");
-        dialog.style.cssText = `
-            position: fixed;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            background: #222;
-            border: 2px solid #444;
-            border-radius: 8px;
-            padding: 16px;
-            z-index: 10001;
-            width: min(520px, calc(100vw - 36px));
-            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
-            color: #fff;
-        `;
-
-        const groupOptions = Array.isArray(options.groupOptions) ? options.groupOptions : null;
-        const categoriesByGroup = options.categoriesByGroup && typeof options.categoriesByGroup === "object"
-            ? options.categoriesByGroup
-            : null;
-        const fallbackGroupValue = groupOptions && groupOptions.length > 0
-            ? String(groupOptions[0]?.value || "")
-            : "";
-        const defaultGroupValue = String(options.defaultGroupValue || fallbackGroupValue || "");
-        const resolvedDefaultCategory = String(defaultCategory || "");
-        const initialCategories = categoriesByGroup
-            ? (categoriesByGroup[defaultGroupValue] || [])
-            : (categories || []);
-        const initialCategoryValue = initialCategories.includes(resolvedDefaultCategory)
-            ? resolvedDefaultCategory
-            : (initialCategories[0] || resolvedDefaultCategory);
-        const groupFieldHtml = groupOptions && groupOptions.length > 0
-            ? `
-            <div style="margin-bottom: 6px; color: #aaa; font-size: 12px;">Prompt Group</div>
-            <select class="group-select" style="width: 100%; padding: 8px; margin-bottom: 10px; background: #303030; border: 1px solid #555; color: #fff; border-radius: 4px; box-sizing: border-box;">${buildDialogSelectOptionsHtml(groupOptions, defaultGroupValue)}</select>
-            `
-            : "";
-
-        dialog.innerHTML = `
-            <div style="font-size: 16px; font-weight: bold; margin-bottom: 10px;">${title}</div>
-            <div style="margin-bottom: 6px; color: #aaa; font-size: 12px;">Prompt name</div>
-            <input class="name-input" type="text" value="${String(defaultName || "")}" style="width: 100%; padding: 8px; margin-bottom: 10px; background: #303030; border: 1px solid #555; color: #fff; border-radius: 4px; box-sizing: border-box;" />
-            ${groupFieldHtml}
-            <div style="margin-bottom: 6px; color: #aaa; font-size: 12px;">Category</div>
-            <select class="cat-select" style="width: 100%; padding: 8px; margin-bottom: 12px; background: #303030; border: 1px solid #555; color: #fff; border-radius: 4px; box-sizing: border-box;">${buildDialogSelectOptionsHtml(initialCategories, initialCategoryValue)}</select>
-            <div style="display: flex; justify-content: flex-end; gap: 10px;">
-                <button class="cancel-btn" style="padding: 8px 14px; background: #555; color: #fff; border: none; border-radius: 4px; cursor: pointer;">Cancel</button>
-                <button class="ok-btn" style="padding: 8px 14px; background: #2b7cff; color: #fff; border: none; border-radius: 4px; cursor: pointer;">OK</button>
-            </div>
-        `;
-
-        const nameInput = dialog.querySelector(".name-input");
-        const groupSelect = dialog.querySelector(".group-select");
-        const catSelect = dialog.querySelector(".cat-select");
-        const okBtn = dialog.querySelector(".ok-btn");
-        const cancelBtn = dialog.querySelector(".cancel-btn");
-
-        const syncCategoryOptions = () => {
-            if (!categoriesByGroup || !groupSelect || !catSelect) return;
-            const selectedGroupValue = String(groupSelect.value || defaultGroupValue || "");
-            const groupCategories = Array.isArray(categoriesByGroup[selectedGroupValue])
-                ? categoriesByGroup[selectedGroupValue]
-                : [];
-            const preferredCategory = selectedGroupValue === defaultGroupValue && groupCategories.includes(resolvedDefaultCategory)
-                ? resolvedDefaultCategory
-                : (groupCategories[0] || "");
-            catSelect.innerHTML = buildDialogSelectOptionsHtml(groupCategories, preferredCategory);
-            if (!catSelect.value && preferredCategory) {
-                catSelect.value = preferredCategory;
-            }
-        };
-
-        const cleanup = () => {
-            if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
-            if (dialog.parentNode) dialog.parentNode.removeChild(dialog);
-        };
-
-        const handleOk = () => {
-            resolve({
-                name: String(nameInput.value || ""),
-                category: String(catSelect.value || resolvedDefaultCategory || ""),
-                typeFile: String(groupSelect?.value || defaultGroupValue || ""),
-            });
-            cleanup();
-        };
-
-        const handleCancel = () => {
-            resolve(null);
-            cleanup();
-        };
-
-        okBtn.onclick = handleOk;
-        cancelBtn.onclick = handleCancel;
-        overlay.onclick = handleCancel;
-        if (groupSelect) {
-            groupSelect.onchange = () => syncCategoryOptions();
-        }
-        nameInput.onkeydown = (e) => {
-            if (e.key === "Enter") {
-                e.preventDefault();
-                handleOk();
-            } else if (e.key === "Escape") {
-                e.preventDefault();
-                handleCancel();
-            }
-        };
-
-        if (useOverlay) {
-            document.body.appendChild(overlay);
-        }
-        document.body.appendChild(dialog);
-        syncCategoryOptions();
-        nameInput.focus();
-        nameInput.select();
-    });
+async function showPromptWithCategoryDialog(title, defaultName, categories, defaultCategory, options = {}) {
+    const { fields, defaultGroup } = categoryFields(categories, defaultCategory, options);
+    const result = await formDialog({ title, fields: [{ key: "name", label: "Prompt name", value: defaultName }, ...fields] });
+    if (!result) return null;
+    return { name: result.name, category: result.category || String(defaultCategory || ""), typeFile: result.typeFile || defaultGroup };
 }
 
-function showCategoryPickerDialog(title, categories, defaultCategory, options = {}) {
-    return new Promise((resolve) => {
-        const useOverlay = options.useOverlay === true;
-        const overlay = document.createElement("div");
-        overlay.style.cssText = `
-            position: fixed;
-            top: 0;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            background: rgba(0,0,0,0.7);
-            z-index: 10000;
-        `;
-
-        const dialog = document.createElement("div");
-        dialog.style.cssText = `
-            position: fixed;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            background: #222;
-            border: 2px solid #444;
-            border-radius: 8px;
-            padding: 16px;
-            z-index: 10001;
-            width: min(460px, calc(100vw - 36px));
-            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
-            color: #fff;
-        `;
-
-        const groupOptions = Array.isArray(options.groupOptions) ? options.groupOptions : null;
-        const categoriesByGroup = options.categoriesByGroup && typeof options.categoriesByGroup === "object"
-            ? options.categoriesByGroup
-            : null;
-        const fallbackGroupValue = groupOptions && groupOptions.length > 0
-            ? String(groupOptions[0]?.value || "")
-            : "";
-        const defaultGroupValue = String(options.defaultGroupValue || fallbackGroupValue || "");
-        const resolvedDefaultCategory = String(defaultCategory || "");
-        const initialCategories = categoriesByGroup
-            ? (categoriesByGroup[defaultGroupValue] || [])
-            : (categories || []);
-        const initialCategoryValue = initialCategories.includes(resolvedDefaultCategory)
-            ? resolvedDefaultCategory
-            : (initialCategories[0] || resolvedDefaultCategory);
-        const groupFieldHtml = groupOptions && groupOptions.length > 0
-            ? `
-            <div style="margin-bottom: 6px; color: #aaa; font-size: 12px;">Prompt Group</div>
-            <select class="group-select" style="width: 100%; padding: 8px; margin-bottom: 10px; background: #303030; border: 1px solid #555; color: #fff; border-radius: 4px; box-sizing: border-box;">${buildDialogSelectOptionsHtml(groupOptions, defaultGroupValue)}</select>
-            `
-            : "";
-
-        dialog.innerHTML = `
-            <div style="font-size: 16px; font-weight: bold; margin-bottom: 10px;">${title}</div>
-            ${groupFieldHtml}
-            <div style="margin-bottom: 6px; color: #aaa; font-size: 12px;">Target category</div>
-            <select class="cat-select" style="width: 100%; padding: 8px; margin-bottom: 12px; background: #303030; border: 1px solid #555; color: #fff; border-radius: 4px; box-sizing: border-box;">${buildDialogSelectOptionsHtml(initialCategories, initialCategoryValue)}</select>
-            <div style="display: flex; justify-content: flex-end; gap: 10px;">
-                <button class="cancel-btn" style="padding: 8px 14px; background: #555; color: #fff; border: none; border-radius: 4px; cursor: pointer;">Cancel</button>
-                <button class="ok-btn" style="padding: 8px 14px; background: #2b7cff; color: #fff; border: none; border-radius: 4px; cursor: pointer;">Move</button>
-            </div>
-        `;
-
-        const groupSelect = dialog.querySelector(".group-select");
-        const catSelect = dialog.querySelector(".cat-select");
-        const okBtn = dialog.querySelector(".ok-btn");
-        const cancelBtn = dialog.querySelector(".cancel-btn");
-
-        const syncCategoryOptions = () => {
-            if (!categoriesByGroup || !groupSelect || !catSelect) return;
-            const selectedGroupValue = String(groupSelect.value || defaultGroupValue || "");
-            const groupCategories = Array.isArray(categoriesByGroup[selectedGroupValue])
-                ? categoriesByGroup[selectedGroupValue]
-                : [];
-            const preferredCategory = selectedGroupValue === defaultGroupValue && groupCategories.includes(resolvedDefaultCategory)
-                ? resolvedDefaultCategory
-                : (groupCategories[0] || "");
-            catSelect.innerHTML = buildDialogSelectOptionsHtml(groupCategories, preferredCategory);
-            if (!catSelect.value && preferredCategory) {
-                catSelect.value = preferredCategory;
-            }
-        };
-
-        const cleanup = () => {
-            if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
-            if (dialog.parentNode) dialog.parentNode.removeChild(dialog);
-        };
-
-        const handleOk = () => {
-            resolve({
-                category: String(catSelect.value || resolvedDefaultCategory || ""),
-                typeFile: String(groupSelect?.value || defaultGroupValue || ""),
-            });
-            cleanup();
-        };
-
-        const handleCancel = () => {
-            resolve(null);
-            cleanup();
-        };
-
-        okBtn.onclick = handleOk;
-        cancelBtn.onclick = handleCancel;
-        overlay.onclick = handleCancel;
-        if (groupSelect) {
-            groupSelect.onchange = () => syncCategoryOptions();
-        }
-        catSelect.onkeydown = (e) => {
-            if (e.key === "Enter") {
-                e.preventDefault();
-                handleOk();
-            } else if (e.key === "Escape") {
-                e.preventDefault();
-                handleCancel();
-            }
-        };
-
-        if (useOverlay) {
-            document.body.appendChild(overlay);
-        }
-        document.body.appendChild(dialog);
-        syncCategoryOptions();
-        catSelect.focus();
-    });
+async function showCategoryPickerDialog(title, categories, defaultCategory, options = {}) {
+    const { fields, defaultGroup } = categoryFields(categories, defaultCategory, { ...options, categoryLabel: "Target category" });
+    const result = await formDialog({ title, fields, confirmText: "Move" });
+    if (!result) return null;
+    return { category: result.category || String(defaultCategory || ""), typeFile: result.typeFile || defaultGroup };
 }
 
 function showThumbnailContextMenu(event, node, category, promptName, onUpdate, endpointPrefix = "/prompt-manager-advanced", options = {}) {
     const onDelete = typeof options?.onDelete === "function" ? options.onDelete : null;
-    const existing = document.querySelector('.thumbnail-context-menu');
-    if (existing) existing.remove();
     const isComposerManager = endpointPrefix === "/prompt-manager/compose";
     const composerCategory = isComposerManager ? getComposerCategoryRequestIdentity(node, category) : null;
     const categoryLabel = composerCategory?.categoryName || category;
+    const promptData = getCategoryPromptEntry(node?.prompts?.[category], promptName, endpointPrefix);
+    const isNSFW = promptData?.nsfw === true;
 
-    const menu = document.createElement("div");
-    menu.className = "thumbnail-context-menu";
-    menu.style.cssText = `
-        position: fixed;
-        left: ${event.clientX}px;
-        top: ${event.clientY}px;
-        background: #2a2a2a;
-        border: 1px solid #444;
-        border-radius: 6px;
-        padding: 4px 0;
-        z-index: 10001;
-        min-width: 150px;
-        box-shadow: 0 4px 12px rgba(0,0,0,0.4);
-    `;
-
-    const createMenuItem = (label, onClick) => {
-        const item = document.createElement("div");
-        item.textContent = label;
-        item.style.cssText = `
-            padding: 8px 16px;
-            color: #ccc;
-            cursor: pointer;
-            font-size: 13px;
-        `;
-        item.onmouseover = () => item.style.background = '#3a3a3a';
-        item.onmouseout = () => item.style.background = 'transparent';
-        item.onclick = () => {
-            menu.remove();
-            onClick();
-        };
-        return item;
-    };
-
-    menu.appendChild(createMenuItem("📋 Paste Thumbnail", async () => {
+    const pasteThumbnail = async () => {
         try {
             const file = await readClipboardImageFile();
             if (file) {
@@ -1145,61 +763,11 @@ function showThumbnailContextMenu(event, node, category, promptName, onUpdate, e
             console.error("[PromptBrowser] Error reading clipboard:", error);
             await showInfo("Error", "Failed to read clipboard. Make sure you have an image copied.");
         }
-    }));
+    };
 
-    const genDivider = document.createElement("div");
-    genDivider.style.cssText = `height: 1px; background: #444; margin: 4px 0;`;
-    menu.appendChild(genDivider);
-
-    menu.appendChild(createMenuItem("🎨 Generate Thumbnail", async () => {
-        const queuedName = promptName;
-        _thumbQueueTotal++;
-        _ensureThumbQueueProgress();
-        _updateThumbQueueProgress(queuedName);
-
-        _thumbQueuePromiseChain = _thumbQueuePromiseChain.then(async () => {
-            if (_thumbQueueCancelled) {
-                _thumbQueueDone++;
-                if (_thumbQueueDone + _thumbQueueFailed >= _thumbQueueTotal) {
-                    _finishThumbQueueProgress();
-                }
-                return;
-            }
-            _updateThumbQueueProgress(queuedName);
-            try {
-                await _generateThumbnailForBrowserCategory(node, category, queuedName, onUpdate, { endpointPrefix });
-                _thumbQueueDone++;
-            } catch (e) {
-                console.error(`[ThumbnailGen] Failed for "${queuedName}":`, e);
-                _thumbQueueFailed++;
-            } finally {
-                if (_thumbQueueProgress && _thumbQueueDone + _thumbQueueFailed >= _thumbQueueTotal) {
-                    _finishThumbQueueProgress();
-                }
-            }
-        });
-    }));
-
-    const promptData = getCategoryPromptEntry(node?.prompts?.[category], promptName, endpointPrefix);
-    if (promptData?.thumbnail) {
-        const divider = document.createElement("div");
-        divider.style.cssText = `height: 1px; background: #444; margin: 4px 0;`;
-        // menu.appendChild(divider);
-
-        menu.appendChild(createMenuItem("🗑️ Remove Thumbnail", async () => {
-            await saveThumbnailEntry(node, category, promptName, null, endpointPrefix);
-            onUpdate();
-        }));
-    }
-
-    const nsfwDivider = document.createElement("div");
-    nsfwDivider.style.cssText = `height: 1px; background: #444; margin: 4px 0;`;
-    menu.appendChild(nsfwDivider);
-
-    const isNSFW = promptData?.nsfw === true;
-    const nsfwItem = createMenuItem(isNSFW ? "✓ NSFW" : "Mark as NSFW", async () => {
+    const toggleNSFW = async () => {
         try {
-            const resp = await fetch(`${endpointPrefix}/toggle-nsfw`, {
+            const resp = await api.fetchApi(`${endpointPrefix}/toggle-nsfw`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -1207,7 +775,7 @@ function showThumbnailContextMenu(event, node, category, promptName, onUpdate, e
                     category: categoryLabel,
                     name: promptName,
                     ...(composerCategory?.typeFile ? { type_file: composerCategory.typeFile } : {}),
-                })
+                }),
             });
             const result = await resp.json();
             if (result.success) {
@@ -1217,15 +785,9 @@ function showThumbnailContextMenu(event, node, category, promptName, onUpdate, e
         } catch (err) {
             console.error("[PromptBrowser] Error toggling prompt NSFW:", err);
         }
-    });
-    nsfwItem.style.color = isNSFW ? '#f66' : '#ccc';
-    menu.appendChild(nsfwItem);
+    };
 
-    const renameDivider = document.createElement("div");
-    renameDivider.style.cssText = `height: 1px; background: #444; margin: 4px 0;`;
-    menu.appendChild(renameDivider);
-
-    menu.appendChild(createMenuItem("✏️ Rename / Move", async () => {
+    const renameOrMove = async () => {
         const allCategories = Object.keys(node.prompts || {}).filter(c => c !== "__meta__").sort((a, b) => a.localeCompare(b));
         const currentTypeFile = composerCategory?.typeFile || "";
         const composerMoveTargets = isComposerManager ? getComposerMoveTargetOptions(node) : null;
@@ -1240,63 +802,59 @@ function showThumbnailContextMenu(event, node, category, promptName, onUpdate, e
                 defaultGroupValue: currentTypeFile,
             } : {}
         );
-        if (result && result.name && result.name.trim()) {
-            const newName = result.name.trim();
-            const newCat = result.category;
-            const newTypeFile = isComposerManager ? String(result.typeFile || currentTypeFile || "") : "";
-            if (newName === promptName && newCat === categoryLabel && (!isComposerManager || newTypeFile === currentTypeFile)) return;
-            try {
-                const resp = await fetch(`${endpointPrefix}/rename-prompt`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        category: categoryLabel,
-                        old_name: promptName,
-                        new_name: newName,
-                        new_category: newCat,
-                        ...(isComposerManager ? {
-                            type_file: currentTypeFile,
-                            new_type_file: newTypeFile || currentTypeFile,
-                        } : {}),
-                    })
-                });
-                const data = await resp.json();
-                if (data.success) {
-                    applyPromptPayloadToNode(node, data);
-                    onUpdate();
-                } else {
-                    await showInfo("Error", data.error || "Failed to rename prompt");
-                }
-            } catch (err) {
-                console.error("[PromptBrowser] Error renaming prompt:", err);
+        if (!result?.name?.trim()) return;
+        const newName = result.name.trim();
+        const newCat = result.category;
+        const newTypeFile = isComposerManager ? String(result.typeFile || currentTypeFile || "") : "";
+        if (newName === promptName && newCat === categoryLabel && (!isComposerManager || newTypeFile === currentTypeFile)) return;
+        try {
+            const resp = await api.fetchApi(`${endpointPrefix}/rename-prompt`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    category: categoryLabel,
+                    old_name: promptName,
+                    new_name: newName,
+                    new_category: newCat,
+                    ...(isComposerManager ? {
+                        type_file: currentTypeFile,
+                        new_type_file: newTypeFile || currentTypeFile,
+                    } : {}),
+                }),
+            });
+            const data = await resp.json();
+            if (data.success) {
+                applyPromptPayloadToNode(node, data);
+                onUpdate();
+            } else {
+                await showInfo("Error", data.error || "Failed to rename prompt");
             }
-        }
-    }));
-
-    const deleteDivider = document.createElement("div");
-    deleteDivider.style.cssText = `height: 1px; background: #444; margin: 4px 0;`;
-    menu.appendChild(deleteDivider);
-
-    menu.appendChild(createMenuItem("🗑️ Delete Prompt", async () => {
-        if (await showConfirm("Delete Prompt", `Are you sure you want to delete prompt "${promptName}"?`)) {
-            await deletePromptEntry(node, category, promptName, endpointPrefix);
-            await onDelete?.(category, promptName);
-            onUpdate();
-        }
-    }));
-    menu.lastChild.style.color = '#f66';
-
-    const closeMenu = (e) => {
-        if (!menu.contains(e.target)) {
-            menu.remove();
-            document.removeEventListener('mousedown', closeMenu, true);
+        } catch (err) {
+            console.error("[PromptBrowser] Error renaming prompt:", err);
         }
     };
-    setTimeout(() => {
-        document.addEventListener('mousedown', closeMenu, true);
-    }, 10);
 
-    document.body.appendChild(menu);
+    openMenu(event.clientX, event.clientY, [
+        { label: "Paste thumbnail", action: pasteThumbnail },
+        null,
+        { label: "Generate thumbnail", action: () => queueThumbnail(promptName, () => _generateThumbnailForBrowserCategory(node, category, promptName, onUpdate, { endpointPrefix })) },
+        promptData?.thumbnail ? { label: "Remove thumbnail", action: async () => {
+            await saveThumbnailEntry(node, category, promptName, null, endpointPrefix);
+            onUpdate();
+        } } : undefined,
+        null,
+        { label: isNSFW ? "✓ NSFW" : "Mark as NSFW", danger: isNSFW, action: toggleNSFW },
+        null,
+        { label: "Rename / Move…", action: renameOrMove },
+        null,
+        { label: "Delete prompt", danger: true, action: async () => {
+            if (await showConfirm("Delete Prompt", `Are you sure you want to delete prompt "${promptName}"?`)) {
+                await deletePromptEntry(node, category, promptName, endpointPrefix);
+                await onDelete?.(category, promptName);
+                onUpdate();
+            }
+        } },
+    ].filter((item) => item !== undefined));
 }
 
 // Browser session state persists during a UI session and resets on restart.
@@ -1570,86 +1128,6 @@ function getOrderedComposerCategories(node, categories = null) {
     });
 }
 
-function showEditBasePromptDialog(categoryName, currentValue, useOverlay = false) {
-    return new Promise((resolve) => {
-        const overlay = document.createElement("div");
-        overlay.style.cssText = `
-            position: fixed;
-            top: 0;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            background: rgba(0,0,0,0.7);
-            z-index: 10000;
-        `;
-
-        const dialog = document.createElement("div");
-        dialog.style.cssText = `
-            position: fixed;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            background: #222;
-            border: 2px solid #444;
-            border-radius: 8px;
-            padding: 16px;
-            z-index: 10001;
-            width: min(680px, calc(100vw - 36px));
-            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
-            color: #fff;
-        `;
-
-        dialog.innerHTML = `
-            <div style="font-size: 16px; font-weight: bold; margin-bottom: 8px;">Edit Base Prompt</div>
-            <div style="font-size: 12px; color: #aaa; margin-bottom: 10px;">Category: ${categoryName}</div>
-            <textarea style="width: 100%; min-height: 140px; resize: vertical; background: #303030; border: 1px solid #555; color: #fff; border-radius: 4px; padding: 8px; box-sizing: border-box; font-size: 13px;"></textarea>
-            <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px;">
-                <button class="cancel-btn" style="padding: 8px 14px; background: #555; color: #fff; border: none; border-radius: 4px; cursor: pointer;">Cancel</button>
-                <button class="save-btn" style="padding: 8px 14px; background: #2b7cff; color: #fff; border: none; border-radius: 4px; cursor: pointer;">Save</button>
-            </div>
-        `;
-
-        const textarea = dialog.querySelector("textarea");
-        const saveBtn = dialog.querySelector(".save-btn");
-        const cancelBtn = dialog.querySelector(".cancel-btn");
-        textarea.value = String(currentValue || "");
-
-        const cleanup = () => {
-            if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
-            if (dialog.parentNode) dialog.parentNode.removeChild(dialog);
-        };
-
-        const handleSave = () => {
-            resolve(String(textarea.value || ""));
-            cleanup();
-        };
-
-        const handleCancel = () => {
-            resolve(null);
-            cleanup();
-        };
-
-        saveBtn.onclick = handleSave;
-        cancelBtn.onclick = handleCancel;
-        overlay.onclick = handleCancel;
-
-        textarea.onkeydown = (e) => {
-            if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                handleCancel();
-            }
-        };
-
-        if (useOverlay) {
-            document.body.appendChild(overlay);
-        }
-        document.body.appendChild(dialog);
-        textarea.focus();
-        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
-    });
-}
-
 function getViewModeStorageKey(scope) {
     return normalizeBrowserPrefScope(scope) === "composer"
         ? "PromptManager.BrowserViewMode.Composer"
@@ -1675,6 +1153,16 @@ export function getHideNSFW(runtimeApp = app) {
 
 export function setHideNSFW(value) {
     _sessionHideNSFW = value;
+}
+
+// The prompt this browser was opened on, including a category marked NSFW.
+function currentPromptIsNsfw(node, category, name, endpointPrefix) {
+    const key = endpointPrefix === "/prompt-manager/compose" ? resolveComposerCategoryKey(node, category) : category;
+    const categoryData = node?.prompts?.[key];
+    if (!categoryData || typeof categoryData !== "object") return false;
+    if (categoryData.__meta__?.nsfw === true || categoryData._type_nsfw_ === true) return true;
+    if (!name) return false;
+    return getCategoryPromptEntry(categoryData, name, endpointPrefix)?.nsfw === true;
 }
 
 export function getViewMode(compactBrowser = false, scope = "manager") {
@@ -1809,6 +1297,7 @@ export function hasPromptManagerPayload(promptData) {
 
 const LAYOUT_BADGE_COLOR = "rgba(124, 92, 220, 0.95)";
 const COMPOSE_BADGE_COLOR = "rgba(47, 146, 72, 0.95)";
+const RECIPE_BADGE_COLOR = "rgba(235, 140, 35, 0.95)";
 
 export function hasRecipeLikePayload(promptData) {
     if (!promptData || typeof promptData !== "object") return false;
@@ -1923,12 +1412,15 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
     const selectTitle = typeof options?.title === "string" ? options.title : null;
     const multiSelect = options?.multiSelect === true;
     const allowMultiSelect = options?.allowMultiSelect !== false;
-    const supportsMultiSelect = mode !== "save" && allowMultiSelect;
+    const supportsMultiSelect = allowMultiSelect;
     const startInMultiSelect = multiSelect && options?.startInMultiSelect !== false;
     const multiCategorySelect = multiSelect && options?.multiCategorySelect === true;
     const clearSelectionOnCategorySwitch = options?.clearSelectionOnCategorySwitch === true;
     const multiSelectActionMode = String(options?.multiSelectActionMode || "select").trim().toLowerCase();
     const endpointPrefix = typeof options?.endpointPrefix === "string" ? options.endpointPrefix : "/prompt-manager-advanced";
+    // A node already using an NSFW prompt opens with those prompts visible.
+    // The preference applies again on the next page load.
+    if (currentPromptIsNsfw(node, currentCategory, currentPrompt, endpointPrefix)) setHideNSFW(false);
     const promptStrength = _normalizeThumbnailPromptStrength(options?.promptStrength);
     const thumbnailGenerationMode = String(options?.thumbnailGenerationMode || "image").trim().toLowerCase() || "image";
     const showCategoryTypeFilter = endpointPrefix === "/prompt-manager/compose";
@@ -1953,6 +1445,10 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
     const contentFilterCycle = Array.isArray(options?.contentFilterCycle) ? options.contentFilterCycle : null;
     const onContentFilterChange = typeof options?.onContentFilterChange === "function" ? options.onContentFilterChange : null;
     const useComposerMultiSelectActions = multiSelectActionMode === "composer-add";
+    // Composer keeps a latched Multi mode. Everywhere else, Ctrl and Shift are
+    // the only way to add to the selection; a plain click selects that prompt alone.
+    const stickyMultiSelect = startInMultiSelect || useComposerMultiSelectActions;
+    const explorerMulti = supportsMultiSelect && !stickyMultiSelect;
     const rememberedEditMode = sessionBrowserEditMode.has(browserPrefScope)
         ? sessionBrowserEditMode.get(browserPrefScope) === true
         : null;
@@ -2147,10 +1643,6 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
         const compactBrowser = compactBrowserPref || (
             window.innerHeight < FULL_DIALOG_HEIGHT || window.innerWidth < FULL_DIALOG_WIDTH
         );
-        console.log(
-            `[PromptBrowser] viewport=${window.innerWidth}x${window.innerHeight}, ` +
-            `pref=${compactBrowserPref}, compact=${compactBrowser}`
-        );
         const EDIT_PANEL_WIDTH = compactBrowser ? 280 : 320;
         const TYPE_RAIL_COLLAPSED_WIDTH = showCategoryTypeFilter ? (compactBrowser ? 54 : 60) : 0;
         const TYPE_RAIL_EXPANDED_WIDTH = showCategoryTypeFilter ? (compactBrowser ? 164 : 176) : 0;
@@ -2270,25 +1762,10 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
         let browserLayout = getActiveBrowserLayout();
         const computeMinGridWidth = () => browserLayout.cols * browserLayout.itemWidth + Math.max(0, browserLayout.cols - 1) * browserLayout.gap;
 
-        const dialog = document.createElement("div");
-        dialog.style.cssText = `
-            position: fixed;
-            top: 50%;
-            left: ${getDialogLeftPosition()}px;
-            transform: translateY(-50%);
-            background: ${UI.panel};
-            border: 1px solid ${UI.panelBorder};
-            border-radius: 12px;
-            padding: 16px;
-            z-index: 10000;
-            width: ${getDialogContentWidth()}px;
-            max-height: 95vh;
-            display: flex;
-            flex-direction: column;
-            box-shadow: 0 8px 32px rgba(0,0,0,0.6);
-            user-select: none;
-            -webkit-user-select: none;
-        `;
+        ensurePromptBrowserCss();
+        const dialog = el("div", "pm-browser");
+        dialog.style.left = `${getDialogLeftPosition()}px`;
+        dialog.style.width = `${getDialogContentWidth()}px`;
 
         // Keep native text editing context menus for input fields while preserving
         // custom right-click handling elsewhere in the browser.
@@ -2306,121 +1783,39 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             e.preventDefault();
         });
 
-        // Header with close button
-        const header = document.createElement("div");
-        header.style.cssText = `
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 12px;
-            padding-bottom: 8px;
-            border-bottom: 1px solid ${UI.sectionBorder};
-        `;
-
-        const title = document.createElement("div");
-        title.textContent = mode === "save"
+        // Header: the title and a close button.
+        const header = el("div", "pm-head");
+        const title = el("div", "title", mode === "save"
             ? saveTitle
-            : (selectTitle || (workflowOnly ? "Select Recipe" : "Select Prompt"));
-        title.style.cssText = `
-            font-size: 18px;
-            font-weight: bold;
-            color: #fff;
-        `;
+            : (selectTitle || (workflowOnly ? "Select Recipe" : "Select Prompt")));
+        const closeBtn = button("", { icon: ICONS.close, small: true, title: "Close (Esc)" });
+        header.append(title, closeBtn);
 
-        const closeBtn = document.createElement("button");
-        closeBtn.textContent = "✕";
-        closeBtn.style.cssText = `
-            background: transparent;
-            border: none;
-            color: #888;
-            font-size: 20px;
-            cursor: pointer;
-            padding: 4px 8px;
-            border-radius: 4px;
-        `;
-        closeBtn.onmouseover = () => closeBtn.style.color = "#fff";
-        closeBtn.onmouseout = () => closeBtn.style.color = "#888";
-
-        header.appendChild(title);
-        header.appendChild(closeBtn);
-
-        // Controls bar: Search + NSFW button + View Mode button
-        const controlsBar = document.createElement("div");
-        controlsBar.style.cssText = `
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            margin-bottom: 10px;
-            padding-bottom: 8px;
-            border-bottom: 1px solid ${UI.sectionBorder};
-        `;
-
-        // Search input (fills remaining space)
-        const searchInput = document.createElement("input");
+        // Controls bar: search, then the filters and view switches.
+        const controlsBar = el("div", "pm-controls");
+        const searchInput = el("input", "fbui-text");
         searchInput.type = "text";
-        searchInput.placeholder = workflowOnly ? "Search recipes and prompts..." : "Search prompts...";
-        searchInput.style.cssText = `
-            flex: 1;
-            min-width: 0;
-            padding: 6px 10px;
-            background: ${UI.inputBg};
-            border: 1px solid ${UI.inputBorder};
-            border-radius: 4px;
-            color: #fff;
-            font-size: 13px;
-            box-sizing: border-box;
-            outline: none;
-            user-select: text;
-            -webkit-user-select: text;
-        `;
-        searchInput.onfocus = () => searchInput.style.borderColor = UI.accent;
-        searchInput.onblur = () => searchInput.style.borderColor = UI.inputBorder;
-
-        // Wrap search input in a container with clear button
-        const searchWrapper = document.createElement("div");
-        searchWrapper.style.cssText = `
-            flex: 1;
-            min-width: 0;
-            position: relative;
-            display: flex;
-            align-items: center;
-        `;
-        searchInput.style.flex = "1";
-        searchInput.style.paddingRight = "28px";
-        const clearBtn = document.createElement("span");
-        clearBtn.textContent = "\u00d7";
-        clearBtn.title = "Clear search";
-        clearBtn.style.cssText = `
-            position: absolute;
-            right: 8px;
-            top: 50%;
-            transform: translateY(-50%);
-            color: #666;
-            font-size: 16px;
-            cursor: pointer;
-            line-height: 1;
-            display: none;
-            user-select: none;
-        `;
-        clearBtn.onmouseover = () => clearBtn.style.color = "#fff";
-        clearBtn.onmouseout = () => clearBtn.style.color = "#666";
-        clearBtn.onclick = () => {
+        searchInput.spellcheck = false;
+        searchInput.placeholder = workflowOnly ? "Search recipes and prompts…" : "Search prompts…";
+        const clearBtn = button("", { icon: ICONS.close, small: true, title: "Clear search", onClick: () => {
             searchInput.value = "";
-            clearBtn.style.display = "none";
+            clearBtn.hidden = true;
             searchInput.focus();
             rebuildCategoryList();
             renderContent("");
-        };
-        const origOninput = searchInput.oninput;
+        } });
+        clearBtn.hidden = true;
         searchInput.addEventListener("input", () => {
-            clearBtn.style.display = searchInput.value ? "" : "none";
+            clearBtn.hidden = !searchInput.value;
         });
-        searchWrapper.appendChild(searchInput);
-        searchWrapper.appendChild(clearBtn);
+        const searchWrapper = el("div", "pm-search");
+        const searchLead = el("span", "lead");
+        searchLead.innerHTML = ICONS.search;
+        searchWrapper.append(searchLead, searchInput, clearBtn);
 
         // Prompt/Recipe/Compose/All filter button
         let contentFilterState = initialContentFilter || getBrowserContentFilter(app);
-        const contentFilterBtn = document.createElement("button");
+        const contentFilterBtn = button("");
 
         // For prompt-only stores (e.g. Prompt Composer) the content filter has no meaning.
         if (promptOnly) {
@@ -2429,74 +1824,42 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
 
         // NSFW toggle button
         let hideNSFWState = options?.showNSFWOnOpen === true ? false : getHideNSFW(app);
-        const nsfwBtn = document.createElement("button");
-        const btnStyle = `
-            background: ${UI.buttonBg};
-            border: 1px solid ${UI.inputBorder};
-            color: #aaa;
-            padding: 4px 10px;
-            border-radius: 4px;
-            cursor: pointer;
-            font-size: 12px;
-            white-space: nowrap;
-        `;
+        const nsfwBtn = button("");
+        // Toolbar toggles are kit buttons: "on" while the filter or mode is active.
         const updateNsfwBtn = () => {
-            if (hideNSFWState) {
-                nsfwBtn.textContent = "NSFW: Hidden";
-                nsfwBtn.style.cssText = btnStyle + `background: #453339; border-color: #9b727b; color: #d2a8b0;`;
-            } else {
-                nsfwBtn.textContent = "NSFW: Visible";
-                nsfwBtn.style.cssText = btnStyle;
-            }
+            nsfwBtn.textContent = hideNSFWState ? "NSFW: Hidden" : "NSFW: Visible";
+            nsfwBtn.classList.toggle("on", hideNSFWState);
             nsfwBtn.title = hideNSFWState ? "NSFW content is hidden — click to show" : "NSFW content is visible — click to hide";
         };
-        const updateContentFilterBtn = () => {
-            if (contentFilterState === "prompt") {
-                contentFilterBtn.textContent = "Type: Prompt";
-                contentFilterBtn.style.cssText = btnStyle + `background: rgba(56, 130, 246, 0.18); border-color: rgba(56, 130, 246, 0.75); color: #dbeafe;`;
-                contentFilterBtn.title = "Showing prompt entries only";
-            } else if (contentFilterState === "compose") {
-                contentFilterBtn.textContent = "Type: Compose";
-                contentFilterBtn.style.cssText = btnStyle + `background: rgba(47, 111, 146, 0.18); border-color: rgba(47, 111, 146, 0.82); color: #d7edf8;`;
-                contentFilterBtn.title = "Showing compose entries only";
-            } else if (contentFilterState === "layout") {
-                contentFilterBtn.textContent = "Type: Layout";
-                contentFilterBtn.style.cssText = btnStyle + `background: rgba(124, 92, 220, 0.18); border-color: rgba(124, 92, 220, 0.82); color: #e6defc;`;
-                contentFilterBtn.title = "Showing layout entries only";
-            } else if (contentFilterState === "recipe") {
-                contentFilterBtn.textContent = "Type: Recipe";
-                contentFilterBtn.style.cssText = btnStyle + `background: rgba(235, 140, 35, 0.18); border-color: rgba(235, 140, 35, 0.8); color: #ffe7c2;`;
-                contentFilterBtn.title = "Showing recipe entries only";
-            } else {
-                contentFilterBtn.textContent = "Type: All";
-                contentFilterBtn.style.cssText = btnStyle;
-                contentFilterBtn.title = "Showing prompts, recipes, compose and layout entries";
-            }
+        const CONTENT_FILTER_LABELS = {
+            prompt: ["Type: Prompt", "Showing prompt entries only"],
+            compose: ["Type: Compose", "Showing compose entries only"],
+            layout: ["Type: Layout", "Showing layout entries only"],
+            recipe: ["Type: Recipe", "Showing recipe entries only"],
+            all: ["Type: All", "Showing prompts, recipes, compose and layout entries"],
         };
-        const allCategoriesBtn = document.createElement("button");
+        const updateContentFilterBtn = () => {
+            const [text, tip] = CONTENT_FILTER_LABELS[contentFilterState] ?? CONTENT_FILTER_LABELS.all;
+            contentFilterBtn.textContent = text;
+            contentFilterBtn.title = tip;
+            contentFilterBtn.classList.toggle("on", contentFilterState !== "all" && Boolean(CONTENT_FILTER_LABELS[contentFilterState]));
+        };
+        const allCategoriesBtn = button("Category");
         const updateAllCategoriesBtn = () => {
-            if (showAllCategoriesState) {
-                allCategoriesBtn.textContent = "Category";
-                allCategoriesBtn.style.cssText = btnStyle + `background: rgba(94, 179, 123, 0.18); border-color: rgba(94, 179, 123, 0.78); color: #dff6e7;`;
-                allCategoriesBtn.title = "Showing all categories, including empty ones for the current type filter";
-            } else {
-                allCategoriesBtn.textContent = "Category";
-                allCategoriesBtn.style.cssText = btnStyle + `background: rgba(75, 85, 99, 0.12); border-color: rgba(107, 114, 128, 0.42); color: #8a93a2;`;
-                allCategoriesBtn.title = "Hide categories with no entries for the current type filter";
-            }
+            allCategoriesBtn.classList.toggle("on", showAllCategoriesState);
+            allCategoriesBtn.title = showAllCategoriesState
+                ? "Showing all categories, including empty ones for the current type filter"
+                : "Hide categories with no entries for the current type filter";
         };
         updateContentFilterBtn();
         updateAllCategoriesBtn();
         updateNsfwBtn();
-        const thumbnailModelBtn = document.createElement("button");
+        const thumbnailModelBtn = button("");
         const updateThumbnailModelBtn = () => {
             const label = getThumbnailRenderLabelParts();
             thumbnailModelBtn.textContent = label.iconLabel || "🔧";
             thumbnailModelBtn.title = label.fullLabel;
-            thumbnailModelBtn.style.cssText = btnStyle;
         };
-        thumbnailModelBtn.onmouseover = () => { thumbnailModelBtn.style.background = '#38414c'; thumbnailModelBtn.style.color = '#fff'; };
-        thumbnailModelBtn.onmouseout = () => { thumbnailModelBtn.style.background = '#313843'; thumbnailModelBtn.style.color = '#aaa'; };
         thumbnailModelBtn.onclick = async () => {
             const picked = await showThumbnailRenderPicker(
                 _thumbnailRenderFamily,
@@ -2512,50 +1875,24 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             }
         };
         updateThumbnailModelBtn();
-        contentFilterBtn.onmouseover = () => {
-            if (contentFilterState === "all") {
-                contentFilterBtn.style.background = "#38414c";
-                contentFilterBtn.style.color = "#fff";
-            }
-        };
-        contentFilterBtn.onmouseout = () => {
-            if (contentFilterState === "all") {
-                contentFilterBtn.style.background = "#313843";
-                contentFilterBtn.style.color = "#aaa";
-            }
-        };
-        allCategoriesBtn.onmouseover = () => {
-            if (!showAllCategoriesState) {
-                allCategoriesBtn.style.background = "#38414c";
-                allCategoriesBtn.style.color = "#fff";
-            }
-        };
-        allCategoriesBtn.onmouseout = () => {
-            updateAllCategoriesBtn();
-        };
-        nsfwBtn.onmouseover = () => { if (!hideNSFWState) { nsfwBtn.style.background = '#38414c'; nsfwBtn.style.color = '#fff'; } };
-        nsfwBtn.onmouseout = () => { if (!hideNSFWState) { nsfwBtn.style.background = '#313843'; nsfwBtn.style.color = '#aaa'; } };
 
-        // View mode toggle button
+        // View mode: Grid (large), Icon (small), List; compact windows have
+        // no Icon view.
         let currentViewMode = getViewMode(compactBrowser, browserPrefScope);
-        const viewModeBtn = document.createElement("button");
+        const VIEW_MODES = [
+            ["grid", ICONS.grid, "Large thumbnails"],
+            ["icon", ICONS.tiles, "Small thumbnails"],
+            ["list", ICONS.list, "List"],
+        ].filter(([mode]) => !compactBrowser || mode !== "icon");
+        const viewModeBtn = el("div", "pm-viewgroup");
+        const viewModeButtons = new Map(VIEW_MODES.map(([mode, icon, tip]) => {
+            const item = button("", { icon, title: tip, onClick: () => setBrowserViewMode(mode) });
+            viewModeBtn.append(item);
+            return [mode, item];
+        }));
         const updateViewModeBtn = () => {
-            const labels = {
-                grid: "⊞ Grid",
-                icon: "⊞ Icon",
-                list: "☰ List",
-            };
-            viewModeBtn.textContent = labels[currentViewMode] || labels.grid;
-            const titles = {
-                grid: "Large thumbnail grid",
-                icon: "Small icon grid",
-                list: "Compact list view",
-            };
-            viewModeBtn.title = titles[currentViewMode] || titles.grid;
+            for (const [mode, item] of viewModeButtons) item.classList.toggle("on", mode === currentViewMode);
         };
-        viewModeBtn.style.cssText = btnStyle;
-        viewModeBtn.onmouseover = () => { viewModeBtn.style.background = '#38414c'; viewModeBtn.style.color = '#fff'; };
-        viewModeBtn.onmouseout = () => { viewModeBtn.style.background = '#313843'; viewModeBtn.style.color = '#aaa'; };
         updateViewModeBtn();
 
         // Multi-select toggle
@@ -2580,24 +1917,11 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             updateFooterText();
             updateSelectionToolbar();
         };
-        if (supportsMultiSelect) {
-            multiSelectBtn = document.createElement("button");
+        if (stickyMultiSelect) {
+            multiSelectBtn = button("Multi", { icon: ICONS.check });
             updateMultiSelectBtn = () => {
-                if (multiSelectMode) {
-                    multiSelectBtn.textContent = "☑ Multi: On";
-                    multiSelectBtn.style.cssText = btnStyle + `background: rgba(56, 130, 246, 0.22); border-color: rgba(56, 130, 246, 0.85); color: #dbeafe;`;
-                    multiSelectBtn.title = "Multi-select is on";
-                } else {
-                    multiSelectBtn.textContent = "☐ Multi: Off";
-                    multiSelectBtn.style.cssText = btnStyle;
-                    multiSelectBtn.title = "Turn on multi-select";
-                }
-            };
-            multiSelectBtn.onmouseover = () => {
-                if (!multiSelectMode) { multiSelectBtn.style.background = '#38414c'; multiSelectBtn.style.color = '#fff'; }
-            };
-            multiSelectBtn.onmouseout = () => {
-                updateMultiSelectBtn();
+                multiSelectBtn.classList.toggle("on", multiSelectMode);
+                multiSelectBtn.title = multiSelectMode ? "Multi-select is on (Shift / Ctrl-click also picks several)" : "Pick several prompts (Shift / Ctrl-click)";
             };
             multiSelectBtn.onclick = () => {
                 if (multiSelectMode) {
@@ -2608,7 +1932,8 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 renderContent(searchInput.value);
             };
             updateMultiSelectBtn();
-
+        }
+        if (supportsMultiSelect) {
             enableMultiSelect = (options = null) => {
                 if (multiSelectMode) return;
                 multiSelectMode = true;
@@ -2667,23 +1992,10 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             app.graph.setDirtyCanvas(true, true);
         };
         if (allowEditMode && mode !== "save") {
-            editModeBtn = document.createElement("button");
+            editModeBtn = button("Edit", { icon: ICONS.brush });
             updateEditModeBtn = () => {
-                if (editMode) {
-                    editModeBtn.textContent = "✎ Edit: On";
-                    editModeBtn.style.cssText = btnStyle + `background: rgba(56, 130, 246, 0.22); border-color: rgba(56, 130, 246, 0.85); color: #dbeafe;`;
-                    editModeBtn.title = "Edit mode is on — click to turn off";
-                } else {
-                    editModeBtn.textContent = "✎ Edit: Off";
-                    editModeBtn.style.cssText = btnStyle;
-                    editModeBtn.title = "Toggle edit mode";
-                }
-            };
-            editModeBtn.onmouseover = () => {
-                if (!editMode) { editModeBtn.style.background = '#38414c'; editModeBtn.style.color = '#fff'; }
-            };
-            editModeBtn.onmouseout = () => {
-                updateEditModeBtn();
+                editModeBtn.classList.toggle("on", editMode);
+                editModeBtn.title = editMode ? "Edit mode is on — click to turn off" : "Edit prompts, categories and thumbnails";
             };
             editModeBtn.onclick = () => {
                 const nextEditMode = !editMode;
@@ -2720,48 +2032,17 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
         }
 
         // Category bar: static filter/add controls + horizontally scrollable category tabs
-        const categoryBar = document.createElement("div");
-        categoryBar.style.cssText = `
-            display: flex;
-            gap: 8px;
-            margin-bottom: 10px;
-            padding: 8px 0;
-            border-top: 1px solid rgba(255, 255, 255, 0.15);
-            border-bottom: 1px solid rgba(255, 255, 255, 0.15);
-            min-height: 0;
-        `;
+        const categoryBar = el("div", "pm-categories");
 
         // Static controls (always visible, left side)
-        const categoryControls = document.createElement("div");
-        categoryControls.style.cssText = `
-            display: flex;
-            gap: 6px;
-            flex-shrink: 0;
-            align-items: flex-start;
-        `;
+        const categoryControls = el("div", "pm-category-controls");
 
-        const addCategoryBtn = document.createElement("button");
-        addCategoryBtn.textContent = "+";
-        addCategoryBtn.title = "New Category";
-        addCategoryBtn.style.cssText = `
-            padding: 6px 14px;
-            border-radius: 6px;
-            border: 1px solid #5f6773;
-            background: #313843;
-            color: #aaa;
-            cursor: pointer;
-            font-size: 13px;
-            transition: all 0.15s ease;
-            flex-shrink: 0;
-            margin-top: 1px;
-        `;
+        const addCategoryBtn = button("+", { title: "New category" });
         const updateCategoryCreateControls = () => {
             const showCategoryCreate = !showCategoryTypeFilter || categoryTypeFilter !== "__all__";
             addCategoryBtn.style.display = showCategoryCreate ? "" : "none";
             categoryContainerLeftBorder.style.display = showCategoryCreate ? "block" : "none";
         };
-        addCategoryBtn.onmouseover = () => { addCategoryBtn.style.background = '#38414c'; addCategoryBtn.style.color = '#fff'; };
-        addCategoryBtn.onmouseout = () => { addCategoryBtn.style.background = '#313843'; addCategoryBtn.style.color = '#aaa'; };
         addCategoryBtn.onclick = async () => {
             if (showCategoryTypeFilter && categoryTypeFilter === "__all__") return;
             const result = await showNewCategoryDialog();
@@ -2777,7 +2058,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                     const promptType = showCategoryTypeFilter && categoryTypeFilter !== "__all__"
                         ? categoryTypeFilter
                         : "";
-                    const resp = await fetch(`${endpointPrefix}/save-category`, {
+                    const resp = await api.fetchApi(`${endpointPrefix}/save-category`, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ category_name: categoryName, nsfw: result.nsfw, prompt_type: promptType })
@@ -2809,37 +2090,9 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
         categoryControls.appendChild(addCategoryBtn);
 
         // Horizontally scrollable category tabs
-        const categoryContainer = document.createElement("div");
-        categoryContainer.className = "category-scroll-bar";
-        categoryContainer.style.cssText = `
-            display: flex;
-            gap: 6px;
-            flex-wrap: nowrap;
-            align-items: center;
-            overflow-x: auto;
-            overflow-y: hidden;
-            scrollbar-width: thin;
-            scrollbar-color: rgba(74, 138, 212, 0.65) transparent;
-            flex: 1;
-            min-width: 0;
-            padding-right: 1px;
-        `;
-        categoryContainer.addEventListener("wheel", (e) => {
-            if (e.deltaY !== 0) {
-                e.preventDefault();
-                categoryContainer.scrollLeft += e.deltaY;
-            }
-        }, { passive: false });
+        const categoryContainer = el("div", "category-scroll-bar pm-tabs");
 
-        const categoryContainerLeftBorder = document.createElement("div");
-        categoryContainerLeftBorder.style.cssText = `
-            width: 1px;
-            align-self: stretch;
-            background: rgba(255, 255, 255, 0.22);
-            margin: 0 2px;
-            flex-shrink: 0;
-            display: block;
-        `;
+        const categoryContainerLeftBorder = el("div", "pm-divider");
 
         categoryBar.appendChild(categoryControls);
         categoryBar.appendChild(categoryContainerLeftBorder);
@@ -3008,18 +2261,18 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
         const ensureTypeRailTooltip = () => {
             if (typeRailTooltip) return typeRailTooltip;
             typeRailTooltip = document.createElement("div");
+            themePackElement(typeRailTooltip);
             typeRailTooltip.style.cssText = `
                 position: fixed;
                 display: none;
-                background: ${UI.panel};
-                border: 1px solid ${UI.accentBorder};
-                border-radius: 8px;
-                color: ${UI.textPrimary || "#ddd"};
-                font-size: 13px;
-                line-height: 1.2;
-                padding: 8px 10px;
+                background: ${T.panel};
+                border: 1px solid ${T.plateEdge};
+                border-radius: ${RADIUS}px;
+                color: ${T.inkSoft};
+                font: 12px/1.2 ${FONT};
+                padding: 7px 10px;
                 box-shadow: 0 10px 28px rgba(0,0,0,0.55);
-                z-index: 10003;
+                z-index: ${Z_MENU};
                 pointer-events: none;
                 white-space: nowrap;
             `;
@@ -3084,8 +2337,8 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             const targetBtn = visibleButtons[targetIndex];
             const previousBtn = targetIndex > 0 ? visibleButtons[targetIndex - 1] : null;
             const nextBtn = targetIndex < visibleButtons.length - 1 ? visibleButtons[targetIndex + 1] : null;
-            const highlight = "rgba(147, 197, 253, 1)";
-            const glow = "rgba(56, 130, 246, 0.5)";
+            const highlight = T.brandInk;
+            const glow = T.brandSoftHover;
 
             if (dragHoverPosition === "before") {
                 targetBtn.style.boxShadow = `inset 0 4px 0 ${highlight}, 0 0 0 1px ${glow}`;
@@ -3115,7 +2368,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             const normalizedTarget = String(targetTypeFile || "").trim();
             if (!normalizedSource || !normalizedTarget || normalizedSource === normalizedTarget) return;
             try {
-                const resp = await fetch(`${endpointPrefix}/reorder-types`, {
+                const resp = await api.fetchApi(`${endpointPrefix}/reorder-types`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
@@ -3167,13 +2420,13 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 const labelEl = btn.querySelector(".pm-type-rail-label");
                 const iconEl = btn.querySelector(".pm-type-rail-icon");
                 btn.style.display = isHidden ? "none" : "flex";
-                btn.style.background = isSelected ? "rgba(56, 130, 246, 0.22)" : "transparent";
+                btn.style.background = isSelected ? T.brandSoftHover : "transparent";
                 if (isNSFW && !isSelected) {
-                    btn.style.borderColor = "#944";
+                    btn.style.borderColor = T.danger;
                 } else {
-                    btn.style.borderColor = isSelected ? "rgba(56, 130, 246, 0.85)" : "rgba(95, 103, 115, 0.75)";
+                    btn.style.borderColor = isSelected ? T.brand : T.plateEdge;
                 }
-                btn.style.color = isSelected ? "#dbeafe" : "#c7d0db";
+                btn.style.color = isSelected ? T.ink : T.label;
                 btn.style.justifyContent = typeRailExpanded ? "flex-start" : "center";
                 btn.style.padding = typeRailExpanded ? "3px 8px" : "2px";
                 btn.title = "";
@@ -3190,11 +2443,11 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 btn.style.transform = isDraggingSelf ? "scale(1.04)" : "none";
                 btn.style.zIndex = isDraggingSelf ? "2" : "0";
                 if (isDraggingSelf) {
-                    btn.style.background = "rgba(56, 130, 246, 0.3)";
-                    btn.style.borderColor = "rgba(56, 130, 246, 1)";
-                    btn.style.color = "#eef6ff";
+                    btn.style.background = T.brandSoftHover;
+                    btn.style.borderColor = T.brand;
+                    btn.style.color = T.ink;
                 } else if (isDropHighlight) {
-                    btn.style.background = isSelected ? "rgba(56, 130, 246, 0.28)" : "rgba(147, 197, 253, 0.1)";
+                    btn.style.background = isSelected ? T.brandSoftHover : T.brandSoft;
                 }
                 btn.style.boxShadow = "none";
                 btn.style.outline = "none";
@@ -3228,10 +2481,10 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                     width: 100%;
                     min-height: 42px;
                     padding: 2px;
-                    border-radius: 10px;
-                    border: 1px solid rgba(95, 103, 115, 0.75);
+                    border-radius: ${RADIUS_CARD}px;
+                    border: 1px solid ${T.plateEdge};
                     background: transparent;
-                    color: #c7d0db;
+                    color: ${T.label};
                     cursor: pointer;
                     font-size: 13px;
                     white-space: nowrap;
@@ -3392,10 +2645,10 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             toggleBtn.style.cssText = `
                 width: 100%;
                 height: 34px;
-                border-radius: 8px;
-                border: 1px solid ${UI.inputBorder};
-                background: ${UI.buttonBg};
-                color: #c7d0db;
+                border-radius: ${RADIUS}px;
+                border: none;
+                background: ${T.fill};
+                color: ${T.label};
                 cursor: pointer;
                 font-size: 14px;
                 margin-bottom: 8px;
@@ -3426,16 +2679,16 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 min-width: 34px;
                 min-height: 34px;
                 padding: 0;
-                border-radius: 6px;
-                border: 1px solid #5f6773;
-                background: #313843;
-                color: #aaa;
+                border-radius: ${RADIUS}px;
+                border: none;
+                background: ${T.fill};
+                color: ${T.label};
                 cursor: pointer;
                 font-size: 13px;
                 white-space: nowrap;
                 overflow: hidden;
                 box-sizing: border-box;
-                transition: all 0.15s ease;
+                transition: background 0.15s ease;
                 margin-top: 6px;
                 flex-shrink: 0;
             `;
@@ -3466,8 +2719,8 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             `;
 
             addTypeBtn.onmouseover = (evt) => {
-                addTypeBtn.style.background = "#38414c";
-                addTypeBtn.style.color = "#fff";
+                addTypeBtn.style.background = T.fillHover;
+                addTypeBtn.style.color = T.ink;
                 if (!typeRailExpanded) {
                     showTypeRailTooltip("New Prompt Group", evt.clientX, evt.clientY);
                 }
@@ -3479,8 +2732,8 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             };
             addTypeBtn.onmouseout = () => {
                 hideTypeRailTooltip();
-                addTypeBtn.style.background = "#313843";
-                addTypeBtn.style.color = "#aaa";
+                addTypeBtn.style.background = T.fill;
+                addTypeBtn.style.color = T.label;
             };
             addTypeBtn.onclick = async () => {
                 const canProceed = await canChangeEditorContext();
@@ -3509,7 +2762,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 }
 
                 try {
-                    const resp = await fetch(`${endpointPrefix}/save-type-settings`, {
+                    const resp = await api.fetchApi(`${endpointPrefix}/save-type-settings`, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({
@@ -3586,16 +2839,8 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 }
                 btn.style.display = "";
 
-                btn.style.background = isSelected ? '#4a8ad4' : '#2a2a2a';
-                btn.style.background = isSelected ? UI.accentSoft : UI.buttonBg;
-                btn.style.color = isSelected ? '#fff' : '#aaa';
-
-                // NSFW categories get a red border, otherwise normal
-                if (isNSFW && !isSelected) {
-                    btn.style.borderColor = '#944';
-                } else {
-                    btn.style.borderColor = isSelected ? '#5a9ae4' : '#444';
-                }
+                btn.classList.toggle("on", isSelected);
+                btn.classList.toggle("nsfw", isNSFW);
 
                 if (isSelected) selectedBtn = btn;
             });
@@ -3611,77 +2856,9 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
 
         // Category context menu for NSFW toggle
         const showCategoryContextMenu = (event, cat) => {
-            const existing = document.querySelector('.category-context-menu');
-            if (existing) existing.remove();
             const isComposerManager = endpointPrefix === "/prompt-manager/compose";
-
-            const menu = document.createElement("div");
-            menu.className = "category-context-menu";
-            menu.style.cssText = `
-                position: fixed;
-                left: ${event.clientX}px;
-                top: ${event.clientY}px;
-                background: #2a2a2a;
-                border: 1px solid #444;
-                border-radius: 6px;
-                padding: 4px 0;
-                z-index: 10001;
-                min-width: 150px;
-                box-shadow: 0 4px 12px rgba(0,0,0,0.4);
-            `;
-
             const isNSFW = isCategoryNSFW(cat);
             const categoryLabel = showCategoryTypeFilter ? getComposerCategoryDisplayName(node, cat) : cat;
-
-            // Generate Missing Thumbnails
-            const thumbDivider = document.createElement("div");
-            thumbDivider.style.cssText = `height: 1px; background: #444; margin: 4px 0;`;
-
-            const thumbItem = document.createElement("div");
-            const buildProgressUI = () => {
-                const progress = document.createElement("div");
-                progress.style.cssText = `
-                    position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
-                    background: #222; border: 2px solid #4CAF50; border-radius: 8px;
-                    padding: 14px 16px; z-index: 10000; color: #fff; font-size: 14px;
-                    box-shadow: 0 4px 20px rgba(0,0,0,0.5); min-width: 320px;
-                `;
-
-                const progressRow = document.createElement("div");
-                progressRow.style.cssText = `
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    gap: 14px;
-                `;
-
-                const cancelBtn = document.createElement("button");
-                cancelBtn.textContent = "✕";
-                cancelBtn.title = "Cancel remaining thumbnails";
-                cancelBtn.style.cssText = `
-                    width: 24px; height: 24px; line-height: 22px;
-                    border-radius: 6px; border: 1px solid #666;
-                    background: #2f2f2f; color: #eee;
-                    cursor: pointer; font-size: 14px; padding: 0;
-                    display: flex; align-items: center; justify-content: center;
-                    flex-shrink: 0;
-                `;
-
-                const progressText = document.createElement("div");
-                progressText.style.cssText = `display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;`;
-                progressText.innerHTML = `
-                    <div style="width: 18px; height: 18px; border: 3px solid #4CAF50; border-top-color: transparent; border-radius: 50%; animation: thumb-spin 1s linear infinite; flex-shrink: 0;"></div>
-                    <span style="line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"></span>
-                `;
-                progressRow.appendChild(progressText);
-                progressRow.appendChild(cancelBtn);
-                progress.appendChild(progressRow);
-                const styleEl = document.createElement("style");
-                styleEl.textContent = `@keyframes thumb-spin { to { transform: rotate(360deg); } }`;
-                progress.appendChild(styleEl);
-                document.body.appendChild(progress);
-                return { progress, progressText, cancelBtn };
-            };
 
             const runBatchGeneration = async (names, title, options = {}) => {
                 const regenerateAll = options.regenerateAll === true;
@@ -3699,7 +2876,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                     ? `Re-generate thumbnails for ${names.length} prompt(s) in "${categoryLabel}"? Existing thumbnails will be replaced.`
                     : `Generate thumbnails for ${names.length} prompt(s) in "${categoryLabel}"?`;
                 const confirmText = regenerateAll ? "Re-Generate" : "Generate";
-                if (!await showConfirm(title, confirmMessage, confirmText, "#4CAF50")) {
+                if (!await showConfirm(title, confirmMessage, confirmText, { danger: false })) {
                     return;
                 }
 
@@ -3710,55 +2887,15 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 // Resolve family-compatible defaults once for the batch.
                 const fallbackBase = await resolveThumbnailFallbackBase(renderSelection);
 
-                for (let i = 0; i < names.length; i++) {
-                    const pName = names[i];
-                    _thumbQueueTotal++;
-                    _ensureThumbQueueProgress();
-                    _updateThumbQueueProgress(pName);
-
-                    _thumbQueuePromiseChain = _thumbQueuePromiseChain.then(async () => {
-                        if (_thumbQueueCancelled) {
-                            _thumbQueueDone++;
-                            if (_thumbQueueDone + _thumbQueueFailed >= _thumbQueueTotal) {
-                                _finishThumbQueueProgress();
-                            }
-                            return;
-                        }
-                        _updateThumbQueueProgress(pName);
-                        try {
-                            await _generateThumbnailForBrowserCategory(node, cat, pName, () => {
-                                renderContent(searchInput.value);
-                            }, {
-                                renderSelection,
-                                fallbackBase,
-                                endpointPrefix,
-                            });
-                            _thumbQueueDone++;
-                        } catch (e) {
-                            console.error(`[ThumbnailGen] Failed for "${pName}":`, e);
-                            _thumbQueueFailed++;
-                        } finally {
-                            if (_thumbQueueProgress && _thumbQueueDone + _thumbQueueFailed >= _thumbQueueTotal) {
-                                _finishThumbQueueProgress();
-                            }
-                        }
-                    });
+                for (const pName of names) {
+                    queueThumbnail(pName, () => _generateThumbnailForBrowserCategory(node, cat, pName, () => {
+                        renderContent(searchInput.value);
+                    }, { renderSelection, fallbackBase, endpointPrefix }));
                 }
             };
 
-            // Generate Missing Thumbnails
-            const missingItem = document.createElement("div");
-            missingItem.textContent = "🎨 Generate Missing Thumbnails";
-            missingItem.style.cssText = `
-                padding: 8px 16px;
-                color: #ccc;
-                cursor: pointer;
-                font-size: 13px;
-            `;
-            missingItem.onmouseover = () => missingItem.style.background = '#3a3a3a';
-            missingItem.onmouseout = () => missingItem.style.background = 'transparent';
-            missingItem.onclick = async () => {
-                menu.remove();
+            openMenu(event.clientX, event.clientY, [
+                { label: "Generate missing thumbnails", action: async () => {
                 const catPrompts = node.prompts[cat];
                 if (!catPrompts) return;
 
@@ -3769,22 +2906,8 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 });
 
                 await runBatchGeneration(missing, "Generate Missing Thumbnails");
-            };
-            menu.appendChild(missingItem);
-
-            // Regenerate All Thumbnails
-            const regenerateItem = document.createElement("div");
-            regenerateItem.textContent = "🔄 Re-Generate All Thumbnails";
-            regenerateItem.style.cssText = `
-                padding: 8px 16px;
-                color: #ccc;
-                cursor: pointer;
-                font-size: 13px;
-            `;
-            regenerateItem.onmouseover = () => regenerateItem.style.background = '#3a3a3a';
-            regenerateItem.onmouseout = () => regenerateItem.style.background = 'transparent';
-            regenerateItem.onclick = async () => {
-                menu.remove();
+                } },
+                { label: "Re-generate all thumbnails", action: async () => {
                 const catPrompts = node.prompts[cat];
                 if (!catPrompts) return;
 
@@ -3794,25 +2917,11 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 });
 
                 await runBatchGeneration(all, "Re-Generate All Thumbnails", { regenerateAll: true });
-            };
-            menu.appendChild(regenerateItem);
-
-            menu.appendChild(thumbDivider);
-
-            const item = document.createElement("div");
-            item.textContent = isNSFW ? "✓ NSFW" : "Mark as NSFW";
-            item.style.cssText = `
-                padding: 8px 16px;
-                color: ${isNSFW ? '#f66' : '#ccc'};
-                cursor: pointer;
-                font-size: 13px;
-            `;
-            item.onmouseover = () => item.style.background = '#3a3a3a';
-            item.onmouseout = () => item.style.background = 'transparent';
-            item.onclick = async () => {
-                menu.remove();
+                } },
+                null,
+                { label: isNSFW ? "✓ NSFW" : "Mark as NSFW", danger: isNSFW, action: async () => {
                 try {
-                    const resp = await fetch(`${endpointPrefix}/toggle-nsfw`, {
+                    const resp = await api.fetchApi(`${endpointPrefix}/toggle-nsfw`, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({
@@ -3830,25 +2939,9 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 } catch (err) {
                     console.error("[PromptManagerAdvanced] Error toggling category NSFW:", err);
                 }
-            };
-            menu.appendChild(item);
-
-            const renameDivider = document.createElement("div");
-            renameDivider.style.cssText = `height: 1px; background: #444; margin: 4px 0;`;
-            menu.appendChild(renameDivider);
-
-            const renameItem = document.createElement("div");
-            renameItem.textContent = isComposerManager ? "✏️ Rename / Move" : "✏️ Rename";
-            renameItem.style.cssText = `
-                padding: 8px 16px;
-                color: #ccc;
-                cursor: pointer;
-                font-size: 13px;
-            `;
-            renameItem.onmouseover = () => renameItem.style.background = '#3a3a3a';
-            renameItem.onmouseout = () => renameItem.style.background = 'transparent';
-            renameItem.onclick = async () => {
-                menu.remove();
+                } },
+                null,
+                { label: isComposerManager ? "Rename / Move…" : "Rename…", action: async () => {
                 const currentTypeFile = isComposerManager ? getComposerCategoryTypeFile(node, cat) : "";
                 const composerMoveTargets = isComposerManager ? getComposerMoveTargetOptions(node) : null;
                 const result = await showRenameCategoryDialog(
@@ -3866,7 +2959,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                     const newTypeFile = isComposerManager ? String(result.typeFile || currentTypeFile || "") : "";
                     if (newCat === cat && (!isComposerManager || newTypeFile === currentTypeFile)) return;
                     try {
-                        const resp = await fetch(`${endpointPrefix}/rename-category`, {
+                        const resp = await api.fetchApi(`${endpointPrefix}/rename-category`, {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
@@ -3899,29 +2992,12 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                         console.error("[PromptManagerAdvanced] Error renaming category:", err);
                     }
                 }
-            };
-            menu.appendChild(renameItem);
-
-            // Delete Category (always last, separated by a divider)
-            const deleteDivider = document.createElement("div");
-            deleteDivider.style.cssText = `height: 1px; background: #444; margin: 4px 0;`;
-            menu.appendChild(deleteDivider);
-
-            const deleteItem = document.createElement("div");
-            deleteItem.textContent = "🗑️ Delete Category";
-            deleteItem.style.cssText = `
-                padding: 8px 16px;
-                color: #f66;
-                cursor: pointer;
-                font-size: 13px;
-            `;
-            deleteItem.onmouseover = () => deleteItem.style.background = '#3a3a3a';
-            deleteItem.onmouseout = () => deleteItem.style.background = 'transparent';
-            deleteItem.onclick = async () => {
-                menu.remove();
+                } },
+                null,
+                { label: "Delete category", danger: true, action: async () => {
                 if (await showConfirm("Delete Category", `Are you sure you want to delete category "${categoryLabel}" and all its prompts?`)) {
                     try {
-                        const resp = await fetch(`${endpointPrefix}/delete-category`, {
+                        const resp = await api.fetchApi(`${endpointPrefix}/delete-category`, {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
@@ -3946,62 +3022,18 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                         console.error("[PromptManagerAdvanced] Error deleting category:", err);
                     }
                 }
-            };
-            menu.appendChild(deleteItem);
-
-            document.body.appendChild(menu);
-            const closeMenu = (e) => {
-                if (!menu.contains(e.target)) {
-                    menu.remove();
-                    document.removeEventListener("mousedown", closeMenu, true);
-                    document.removeEventListener("contextmenu", closeMenu, true);
-                }
-            };
-            setTimeout(() => {
-                document.addEventListener("mousedown", closeMenu, true);
-                document.addEventListener("contextmenu", closeMenu, true);
-            }, 0);
+                } },
+            ]);
         };
 
         const showTypeContextMenu = (event, typeValue) => {
             if (!showCategoryTypeFilter || !typeValue || typeValue === "__all__") return;
-            const existing = document.querySelector('.category-context-menu');
-            if (existing) existing.remove();
 
             const typeFile = getComposerTypeFile(node, typeValue);
             const typeLabel = getComposerTypeDisplayName(node, typeValue) || typeValue;
-            const menu = document.createElement("div");
-            menu.className = "category-context-menu";
-            menu.style.cssText = `
-                position: fixed;
-                left: ${event.clientX}px;
-                top: ${event.clientY}px;
-                background: #2a2a2a;
-                border: 1px solid #444;
-                border-radius: 6px;
-                padding: 4px 0;
-                z-index: 10001;
-                min-width: 170px;
-                box-shadow: 0 4px 12px rgba(0,0,0,0.4);
-            `;
+            const items = [];
 
-            const createMenuItem = (label, onClick, danger = false) => {
-                const item = document.createElement("div");
-                item.textContent = label;
-                item.style.cssText = `
-                    padding: 8px 16px;
-                    color: ${danger ? '#f66' : '#ccc'};
-                    cursor: pointer;
-                    font-size: 13px;
-                `;
-                item.onmouseover = () => item.style.background = '#3a3a3a';
-                item.onmouseout = () => item.style.background = 'transparent';
-                item.onclick = async () => {
-                    menu.remove();
-                    await onClick();
-                };
-                return item;
-            };
+            const createMenuItem = (label, onClick, danger = false) => ({ label, action: onClick, danger });
 
             const typeRefs = () => getCategoriesForComposerType(node, typeValue)
                 .flatMap((category) => getPromptNamesForCategory(node, category, {
@@ -4033,7 +3065,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                         ? `Re-generate thumbnails for ${refs.length} prompt(s) in "${typeLabel}"? Existing thumbnails will be replaced.`
                         : `Generate thumbnails for ${refs.length} prompt(s) in "${typeLabel}"?`,
                     options.regenerateAll ? "Re-Generate" : "Generate",
-                    "#4CAF50"
+                    { danger: false }
                 );
                 if (!confirmed) return;
 
@@ -4042,42 +3074,14 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 const fallbackBase = await resolveThumbnailFallbackBase(renderSelection);
 
                 for (const ref of refs) {
-                    _thumbQueueTotal++;
-                    _ensureThumbQueueProgress();
-                    _updateThumbQueueProgress(ref.name);
-
-                    _thumbQueuePromiseChain = _thumbQueuePromiseChain.then(async () => {
-                        if (_thumbQueueCancelled) {
-                            _thumbQueueDone++;
-                            if (_thumbQueueDone + _thumbQueueFailed >= _thumbQueueTotal) {
-                                _finishThumbQueueProgress();
-                            }
-                            return;
-                        }
-                        _updateThumbQueueProgress(ref.name);
-                        try {
-                            await _generateThumbnailForBrowserCategory(node, ref.category, ref.name, () => {
-                                renderContent(searchInput.value);
-                            }, {
-                                renderSelection,
-                                fallbackBase,
-                                endpointPrefix,
-                            });
-                            _thumbQueueDone++;
-                        } catch (err) {
-                            console.error(`[ThumbnailGen] Failed for "${ref.category}/${ref.name}":`, err);
-                            _thumbQueueFailed++;
-                        } finally {
-                            if (_thumbQueueProgress && _thumbQueueDone + _thumbQueueFailed >= _thumbQueueTotal) {
-                                _finishThumbQueueProgress();
-                            }
-                        }
-                    });
+                    queueThumbnail(ref.name, () => _generateThumbnailForBrowserCategory(node, ref.category, ref.name, () => {
+                        renderContent(searchInput.value);
+                    }, { renderSelection, fallbackBase, endpointPrefix }));
                 }
             };
 
             const isNSFW = isComposerTypeNSFW(node, typeValue);
-            menu.appendChild(createMenuItem("📋 Paste Icon", async () => {
+            items.push(createMenuItem("Paste Icon", async () => {
                 try {
                     const file = await readClipboardImageFile();
                     if (!file) {
@@ -4086,7 +3090,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                     }
 
                     const icon = await resizeImageToCoverDataUrl(file, 64, "image/png");
-                    const resp = await fetch(`${endpointPrefix}/save-type-settings`, {
+                    const resp = await api.fetchApi(`${endpointPrefix}/save-type-settings`, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({
@@ -4111,26 +3115,22 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 }
             }));
 
-            const pasteDivider = document.createElement("div");
-            pasteDivider.style.cssText = `height: 1px; background: #444; margin: 4px 0;`;
-            menu.appendChild(pasteDivider);
+            items.push(null);
 
-            const thumbDivider = document.createElement("div");
-            thumbDivider.style.cssText = `height: 1px; background: #444; margin: 4px 0;`;
 
-            menu.appendChild(createMenuItem("🎨 Generate Missing Thumbnails", async () => {
+            items.push(createMenuItem("Generate Missing Thumbnails", async () => {
                 await runTypeBatchGeneration("Generate Missing Thumbnails");
             }));
 
-            menu.appendChild(createMenuItem("🔄 Re-Generate All Thumbnails", async () => {
+            items.push(createMenuItem("Re-Generate All Thumbnails", async () => {
                 await runTypeBatchGeneration("Re-Generate All Thumbnails", { regenerateAll: true });
             }));
 
-            menu.appendChild(thumbDivider);
+            items.push(null);
 
-            menu.appendChild(createMenuItem(isNSFW ? "✓ NSFW" : "Mark as NSFW", async () => {
+            items.push(createMenuItem(isNSFW ? "✓ NSFW" : "Mark as NSFW", async () => {
                 try {
-                    const resp = await fetch(`${endpointPrefix}/toggle-nsfw`, {
+                    const resp = await api.fetchApi(`${endpointPrefix}/toggle-nsfw`, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ type: "type", type_file: typeFile })
@@ -4147,11 +3147,9 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 }
             }, isNSFW));
 
-            const renameDivider = document.createElement("div");
-            renameDivider.style.cssText = `height: 1px; background: #444; margin: 4px 0;`;
-            menu.appendChild(renameDivider);
+            items.push(null);
 
-            menu.appendChild(createMenuItem("✏️ Rename", async () => {
+            items.push(createMenuItem("Rename", async () => {
                 const result = await showTextInputDialog(
                     "Rename Prompt Group",
                     "Enter new prompt group name:",
@@ -4162,7 +3160,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 if (!newName) return;
                 if (newName === typeLabel) return;
                 try {
-                    const resp = await fetch(`${endpointPrefix}/rename-type`, {
+                    const resp = await api.fetchApi(`${endpointPrefix}/rename-type`, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ type_file: typeFile, new_name: newName })
@@ -4182,16 +3180,14 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 }
             }));
 
-            const deleteDivider = document.createElement("div");
-            deleteDivider.style.cssText = `height: 1px; background: #444; margin: 4px 0;`;
-            menu.appendChild(deleteDivider);
+            items.push(null);
 
-            menu.appendChild(createMenuItem("🗑️ Delete Group", async () => {
+            items.push(createMenuItem("Delete Group", async () => {
                 if (!await showConfirm("Delete Group", `Are you sure you want to delete group "${typeLabel}" and all its categories?`)) {
                     return;
                 }
                 try {
-                    const resp = await fetch(`${endpointPrefix}/delete-type`, {
+                    const resp = await api.fetchApi(`${endpointPrefix}/delete-type`, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ type_file: typeFile })
@@ -4235,18 +3231,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 }
             }, true));
 
-            document.body.appendChild(menu);
-            const closeMenu = (e) => {
-                if (!menu.contains(e.target)) {
-                    menu.remove();
-                    document.removeEventListener("mousedown", closeMenu, true);
-                    document.removeEventListener("contextmenu", closeMenu, true);
-                }
-            };
-            setTimeout(() => {
-                document.addEventListener("mousedown", closeMenu, true);
-                document.addEventListener("contextmenu", closeMenu, true);
-            }, 0);
+            openMenu(event.clientX, event.clientY, items);
         };
 
         const rebuildCategoryList = () => {
@@ -4261,22 +3246,9 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             categoryButtons = [];
             categoryContainer.innerHTML = "";
             categories.forEach(cat => {
-                const btn = document.createElement("button");
+                const btn = el("button", "pm-tab");
+                btn.type = "button";
                 btn.dataset.category = cat;
-                btn.style.cssText = `
-                    padding: 6px 14px;
-                    border-radius: 6px;
-                    border: 1px solid ${UI.inputBorder};
-                    background: ${UI.buttonBg};
-                    color: #aaa;
-                    cursor: pointer;
-                    font-size: 13px;
-                    transition: all 0.15s ease;
-                    position: relative;
-                    flex-shrink: 0;
-                    white-space: nowrap;
-                    margin-top: 1px;
-                `;
 
                 btn.textContent = showCategoryTypeFilter ? getComposerCategoryDisplayName(node, cat) : cat;
 
@@ -4300,72 +3272,6 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 categoryContainer.appendChild(btn);
             });
 
-            // Add "+" button to create a new category
-            const addBtn = document.createElement("button");
-            addBtn.textContent = "+";
-            addBtn.title = "New Category";
-            addBtn.style.cssText = `
-                padding: 6px 14px;
-                border-radius: 6px;
-                border: 1px solid #5f6773;
-                background: #313843;
-                color: #aaa;
-                cursor: pointer;
-                font-size: 13px;
-                transition: all 0.15s ease;
-                flex-shrink: 0;
-                margin-bottom: 2px;
-            `;
-            const canCreateCategoryInCurrentFilter = !showCategoryTypeFilter || categoryTypeFilter !== "__all__";
-            addBtn.style.display = canCreateCategoryInCurrentFilter ? "" : "none";
-            addBtn.onmouseover = () => { addBtn.style.background = '#38414c'; addBtn.style.color = '#fff'; };
-            addBtn.onmouseout = () => { addBtn.style.background = '#313843'; addBtn.style.color = '#aaa'; };
-            addBtn.onclick = async () => {
-                if (!canCreateCategoryInCurrentFilter) return;
-                const result = await showNewCategoryDialog();
-                if (result && result.name && result.name.trim()) {
-                    const categoryName = result.name.trim();
-                    const existingCategories = showCategoryTypeFilter ? [] : Object.keys(node.prompts || {});
-                    const existingCategoryName = existingCategories.find(cat => cat.toLowerCase() === categoryName.toLowerCase());
-                    if (existingCategoryName) {
-                        await showInfo("Category Exists", `Category already exists as "${existingCategoryName}".`);
-                        return;
-                    }
-                    try {
-                        const promptType = showCategoryTypeFilter && categoryTypeFilter !== "__all__"
-                            ? categoryTypeFilter
-                            : "";
-                        const resp = await fetch(`${endpointPrefix}/save-category`, {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ category_name: categoryName, nsfw: result.nsfw, prompt_type: promptType })
-                        });
-                        const data = await resp.json();
-                        if (data.success) {
-                            applyPromptPayloadToNode(node, data);
-                            const canProceed = await canChangeEditorContext();
-                            if (!canProceed) {
-                                rebuildCategoryList();
-                                renderContent(searchInput.value);
-                                return;
-                            }
-                            setBlankPromptSelection();
-                            if (editMode && editPanel && typeof editPanel.clearPrompt === "function") {
-                                await editPanel.clearPrompt({ skipConfirm: true });
-                            }
-                            const nextCategoryKey = resolveComposerCategoryKey(node, categoryName, data.type_file || "");
-                            syncComposerTypeFilterForCategory(nextCategoryKey, data.type_file || "");
-                            setSelectedCategory(nextCategoryKey);
-                            rebuildCategoryList();
-                            renderContent(searchInput.value);
-                        } else {
-                            await showInfo("Error", data.error);
-                        }
-                    } catch (err) {
-                        console.error("[PromptManagerAdvanced] Error creating category:", err);
-                    }
-                }
-            };
             updateCategoryButtons();
         };
         rebuildCategoryList();
@@ -4403,22 +3309,6 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             scrollbar-width: none;
             -ms-overflow-style: none;
         `;
-        // Hide grid scrollbar; style category scrollbar for webkit browsers
-        const style = document.createElement("style");
-        style.textContent = `
-            .thumbnail-grid-container::-webkit-scrollbar { display: none; }
-            .category-scroll-bar::-webkit-scrollbar { height: 6px; }
-            .category-scroll-bar::-webkit-scrollbar:horizontal { display: block; }
-            .category-scroll-bar::-webkit-scrollbar-track { background: transparent; }
-            .category-scroll-bar::-webkit-scrollbar-thumb { background: rgba(74, 138, 212, 0.55); border-radius: 3px; }
-            .category-scroll-bar::-webkit-scrollbar-thumb:hover { background: rgba(74, 138, 212, 0.85); }
-            .category-scroll-bar::-webkit-scrollbar-corner { background: transparent; }
-            .pm-type-rail-list::-webkit-scrollbar { width: 6px; }
-            .pm-type-rail-list::-webkit-scrollbar-track { background: transparent; }
-            .pm-type-rail-list::-webkit-scrollbar-thumb { background: rgba(74, 138, 212, 0.45); border-radius: 3px; }
-            .pm-type-rail-list::-webkit-scrollbar-thumb:hover { background: rgba(74, 138, 212, 0.75); }
-        `;
-        document.head.appendChild(style);
 
         if (typeRail) {
             updateTypeRailButtons();
@@ -4435,6 +3325,16 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 showConfirm,
                 loadPrompts: loadPromptsFn,
                 savePrompt: async (payload) => {
+                    // Saving for a node: the node's own save stores the prompt and selects it, and the browser closes.
+                    if (saveUsesEditPanel && onSave) {
+                        const overwrite = Boolean(getCategoryPromptEntry(node?.prompts?.[payload.category], payload.name, endpointPrefix));
+                        const result = await onSave({ ...payload, overwrite });
+                        if (result?.success) {
+                            resolve(result);
+                            cleanup();
+                        }
+                        return result;
+                    }
                     try {
                         const body = buildSavePromptRequestBodyForEndpoint(endpointPrefix, payload);
                         if (endpointPrefix === "/prompt-manager/compose") {
@@ -4445,7 +3345,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                                 body.old_category = getComposerCategoryDisplayName(node, payload.old_category || payload.category);
                             }
                         }
-                        const resp = await fetch(`${endpointPrefix}/save-prompt`, {
+                        const resp = await api.fetchApi(`${endpointPrefix}/save-prompt`, {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify(body),
@@ -4472,7 +3372,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                         const nextCategory = showCategoryTypeFilter ? resolveComposerCategoryKey(node, category) : category;
                         syncComposerTypeFilterForCategory(nextCategory);
                         selectedCategory = nextCategory;
-                        renderCategoryTabs();
+                        rebuildCategoryList();
                     }
                     setCurrentPromptSelection(name);
                     renderContent(searchInput.value);
@@ -4488,58 +3388,26 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                     renderContent(searchInput.value);
                 },
                 generateThumbnail: async (category, promptName, draftPromptData = null) => {
-                    return new Promise((resolve, reject) => {
-                        const queuedName = promptName;
-                        const isDraftGeneration = draftPromptData && typeof draftPromptData === "object";
-                        const requestedSeed = Number(draftPromptData?.__pm_thumbnail_seed);
-                        const staticSeed = Number.isFinite(requestedSeed) ? Math.trunc(requestedSeed) : 42;
-                        _thumbQueueTotal++;
-                        _ensureThumbQueueProgress();
-                        _updateThumbQueueProgress(queuedName);
-
-                        _thumbQueuePromiseChain = _thumbQueuePromiseChain.then(async () => {
-                            if (_thumbQueueCancelled) {
-                                _thumbQueueDone++;
-                                if (_thumbQueueDone + _thumbQueueFailed >= _thumbQueueTotal) {
-                                    _finishThumbQueueProgress();
-                                }
-                                resolve(null);
-                                return;
-                            }
-                            _updateThumbQueueProgress(queuedName);
-                            try {
-                                const generatedThumbnail = await _generateThumbnailForBrowserCategory(node, category, queuedName, () => {
-                                    renderContent(searchInput.value);
-                                }, {
-                                    endpointPrefix,
-                                    draftPromptData,
-                                    persistThumbnail: !isDraftGeneration,
-                                    promptStrength,
-                                    generationMode: thumbnailGenerationMode,
-                                    staticSeed,
-                                });
-                                _thumbQueueDone++;
-                                if (isDraftGeneration) {
-                                    resolve(generatedThumbnail || null);
-                                    return;
-                                }
-                                await loadPromptsFn(node);
-                                resolve(getCategoryPromptEntry(node?.prompts?.[category], queuedName, endpointPrefix)?.thumbnail || null);
-                            } catch (e) {
-                                const error = e instanceof Error
-                                    ? e
-                                    : new Error(e == null ? "Thumbnail generation failed." : String(e));
-                                console.error(`[ThumbnailGen] Failed for "${queuedName}":`, error);
-                                _thumbQueueFailed++;
-                                reject(error);
-                                return;
-                            } finally {
-                                if (_thumbQueueProgress && _thumbQueueDone + _thumbQueueFailed >= _thumbQueueTotal) {
-                                    _finishThumbQueueProgress();
-                                }
-                            }
+                    const isDraftGeneration = draftPromptData && typeof draftPromptData === "object";
+                    const requestedSeed = Number(draftPromptData?.__pm_thumbnail_seed);
+                    const staticSeed = Number.isFinite(requestedSeed) ? Math.trunc(requestedSeed) : 42;
+                    const job = await queueThumbnail(promptName, async () => {
+                        const generatedThumbnail = await _generateThumbnailForBrowserCategory(node, category, promptName, () => {
+                            renderContent(searchInput.value);
+                        }, {
+                            endpointPrefix,
+                            draftPromptData,
+                            persistThumbnail: !isDraftGeneration,
+                            promptStrength,
+                            generationMode: thumbnailGenerationMode,
+                            staticSeed,
                         });
+                        if (isDraftGeneration) return generatedThumbnail || null;
+                        await loadPromptsFn(node);
+                        return getCategoryPromptEntry(node?.prompts?.[category], promptName, endpointPrefix)?.thumbnail || null;
                     });
+                    if (job.error) throw job.error;
+                    return job.value;
                 },
                 onChange: () => {
                     renderContent(searchInput.value);
@@ -4589,6 +3457,8 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 },
                 getThumbnailModelLabel: () => getThumbnailRenderLabelParts(),
                 saveMode: mode === "save",
+                saveDraftHint: saveUsesEditPanel ? options?.saveDraftHint : null,
+                saveButtonText: saveUsesEditPanel ? saveButtonText : null,
                 compact: compactBrowser,
                 width: getEditPanelWidth(),
             });
@@ -4655,81 +3525,65 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             return "single";
         };
 
-        const isMultiSelectActive = () => supportsMultiSelect && multiSelectMode;
+        // File-explorer selection. Shift selects the range from the anchor.
+        // Ctrl toggles one prompt and leaves the rest selected. The set stays
+        // until a click without those keys replaces it with one prompt.
+        const applyExplorerSelect = (promptName, filteredPrompts, event) => {
+            const promptList = Array.isArray(filteredPrompts) ? filteredPrompts : [];
+            const withCtrl = Boolean(event?.ctrlKey || event?.metaKey);
+            const anchorIndex = promptList.indexOf(multiSelectAnchorName);
+            const targetIndex = promptList.indexOf(promptName);
+            if (event?.shiftKey && anchorIndex >= 0 && targetIndex >= 0) {
+                if (!withCtrl) selectedNames.clear();
+                const start = Math.min(anchorIndex, targetIndex);
+                const end = Math.max(anchorIndex, targetIndex);
+                for (let i = start; i <= end; i++) selectedNames.add(promptList[i]);
+            } else {
+                if (selectedNames.size === 0 && currentPrompt && currentPromptCategory === selectedCategory) {
+                    selectedNames.add(currentPrompt);
+                }
+                if (selectedNames.has(promptName)) {
+                    if (selectedNames.size > 1) selectedNames.delete(promptName);
+                } else {
+                    selectedNames.add(promptName);
+                }
+                multiSelectAnchorName = promptName;
+            }
+            if (multiCategorySelect && selectedCategory) {
+                selectedByCategory[selectedCategory] = selectedNames;
+            }
+            if (selectedNames.size === 1) {
+                setCurrentPromptSelection(Array.from(selectedNames)[0]);
+            }
+            updateSelectButton();
+        };
+
+        const isMultiSelectActive = () => stickyMultiSelect && multiSelectMode;
+        const promptIsChosen = (promptName) => {
+            if (isMultiSelectActive()) return selectedNames.has(promptName);
+            if (explorerMulti && selectedNames.size > 1) return selectedNames.has(promptName);
+            return promptName === currentPrompt && selectedCategory === currentPromptCategory;
+        };
 
         const showMultiPromptContextMenu = (e, promptNames) => {
-            const existing = document.querySelector('.thumbnail-context-menu');
-            if (existing) existing.remove();
+            const items = [];
 
-            const menu = document.createElement("div");
-            menu.className = "thumbnail-context-menu";
-            menu.style.cssText = `
-                position: fixed;
-                left: ${e.clientX}px;
-                top: ${e.clientY}px;
-                background: #2a2a2a;
-                border: 1px solid #444;
-                border-radius: 6px;
-                padding: 4px 0;
-                z-index: 10001;
-                min-width: 170px;
-                box-shadow: 0 4px 12px rgba(0,0,0,0.4);
-            `;
-
-            const createMenuItem = (label, onClick, danger = false) => {
-                const item = document.createElement("div");
-                item.textContent = label;
-                item.style.cssText = `
-                    padding: 8px 16px;
-                    color: ${danger ? '#f66' : '#ccc'};
-                    cursor: pointer;
-                    font-size: 13px;
-                `;
-                item.onmouseover = () => item.style.background = '#3a3a3a';
-                item.onmouseout = () => item.style.background = 'transparent';
-                item.onclick = () => {
-                    menu.remove();
-                    onClick();
-                };
-                return item;
-            };
+            const createMenuItem = (label, onClick, danger = false) => ({ label, action: onClick, danger });
 
             const selectedList = Array.from(promptNames || []);
 
-            menu.appendChild(createMenuItem(`🎨 Generate Thumbnails (${selectedList.length})`, async () => {
-                const names = selectedList.slice();
-                _thumbQueueTotal += names.length;
-                _ensureThumbQueueProgress();
-                _updateThumbQueueProgress(names[0] || "");
-
-                _thumbQueuePromiseChain = _thumbQueuePromiseChain.then(async () => {
-                    for (const name of names) {
-                        if (_thumbQueueCancelled) {
-                            _thumbQueueDone++;
-                            continue;
-                        }
-                        _updateThumbQueueProgress(name);
-                        try {
-                            await _generateThumbnailForBrowserCategory(node, selectedCategory, name, () => {
-                                renderContent(searchInput.value);
-                            }, { endpointPrefix });
-                            _thumbQueueDone++;
-                        } catch (err) {
-                            console.error(`[ThumbnailGen] Failed for "${name}":`, err);
-                            _thumbQueueFailed++;
-                        }
-                    }
-                    if (_thumbQueueProgress && _thumbQueueDone + _thumbQueueFailed >= _thumbQueueTotal) {
-                        _finishThumbQueueProgress();
-                    }
-                });
+            items.push(createMenuItem(`Generate Thumbnails (${selectedList.length})`, async () => {
+                const category = selectedCategory;
+                for (const name of selectedList) {
+                    queueThumbnail(name, () => _generateThumbnailForBrowserCategory(node, category, name, () => {
+                        renderContent(searchInput.value);
+                    }, { endpointPrefix }));
+                }
             }));
 
-            const dividerA = document.createElement("div");
-            dividerA.style.cssText = `height: 1px; background: #444; margin: 4px 0;`;
-            menu.appendChild(dividerA);
+            items.push(null);
 
-            menu.appendChild(createMenuItem(`📁 Move (${selectedList.length})`, async () => {
+            items.push(createMenuItem(`Move (${selectedList.length})`, async () => {
                 const isComposerManager = endpointPrefix === "/prompt-manager/compose";
                 const allCategories = Object.keys(node.prompts || {}).filter(c => c !== "__meta__").sort((a, b) => a.localeCompare(b));
                 const currentComposerCategory = isComposerManager ? getComposerCategoryRequestIdentity(node, selectedCategory) : null;
@@ -4753,7 +3607,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 const errors = [];
                 for (const promptName of selectedList) {
                     try {
-                        const resp = await fetch(`${endpointPrefix}/rename-prompt`, {
+                        const resp = await api.fetchApi(`${endpointPrefix}/rename-prompt`, {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
@@ -4793,16 +3647,13 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 }
             }));
 
-            const dividerB = document.createElement("div");
-            dividerB.style.cssText = `height: 1px; background: #444; margin: 4px 0;`;
-            menu.appendChild(dividerB);
+            items.push(null);
 
-            menu.appendChild(createMenuItem(`🗑️ Delete Prompts (${selectedList.length})`, async () => {
+            items.push(createMenuItem(`Delete Prompts (${selectedList.length})`, async () => {
                 const confirmed = await showConfirm(
                     "Delete Prompts",
                     `Are you sure you want to delete ${selectedList.length} selected prompt(s)?`,
                     "Delete",
-                    "#c44"
                 );
                 if (!confirmed) return;
 
@@ -4814,23 +3665,13 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 renderContent(searchInput.value);
             }, true));
 
-            const closeMenu = (evt) => {
-                if (!menu.contains(evt.target)) {
-                    menu.remove();
-                    document.removeEventListener('mousedown', closeMenu, true);
-                }
-            };
-            setTimeout(() => {
-                document.addEventListener('mousedown', closeMenu, true);
-            }, 10);
-
-            document.body.appendChild(menu);
+            openMenu(e.clientX, e.clientY, items);
         };
 
         // Shared right-click handler for prompt items (works in both grid and list view)
         const promptContextMenu = (e, promptName) => {
             e.preventDefault();
-            if (isMultiSelectActive() && selectedNames.size > 1 && selectedNames.has(promptName)) {
+            if ((isMultiSelectActive() || explorerMulti) && selectedNames.size > 1 && selectedNames.has(promptName)) {
                 showMultiPromptContextMenu(e, selectedNames);
                 return;
             }
@@ -4852,13 +3693,41 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
         };
 
         // ---- Grid (Large Thumbnail) View ----
-        const renderGridView = (filter = "") => {
-            grid.style.cssText = `
-                display: grid;
-                grid-template-columns: repeat(${browserLayout.cols}, ${browserLayout.itemWidth}px);
-                gap: ${browserLayout.gap}px;
-                padding: 4px 0;
-            `;
+        // The badges in a card's corner: NSFW, then one mark for the entry's
+        // kind (C compose, L layout, R recipe, P prompt manager). Null when none.
+        const promptBadges = (promptData, { isNSFW, hasWorkflowData, hasComposeData, hasPromptPayload }) => {
+            const showManagerBadge = !hasComposeData && hasPromptManagerPayload(promptData);
+            const showWorkflowBadge = !hasComposeData && !showManagerBadge && !workflowOnly && hasWorkflowData;
+            const showPromptBadge = showManagerBadge || (!hasComposeData && workflowOnly && !hasWorkflowData && hasPromptPayload);
+            const marks = [];
+            if (hasComposeData) {
+                const layout = hasLayoutPayload(promptData);
+                marks.push(layout ? ["L", "Has Layout Data", LAYOUT_BADGE_COLOR] : ["C", "Has Compose Data", COMPOSE_BADGE_COLOR]);
+            } else if (showWorkflowBadge) {
+                marks.push(["R", "Has Recipe Data", RECIPE_BADGE_COLOR]);
+            } else if (showPromptBadge) {
+                marks.push(["P", showManagerBadge ? "Has Prompt Manager Data" : "Prompt Data (Converted to Recipe)", T.brand]);
+            }
+            if (!isNSFW && !marks.length) return null;
+            const stack = el("div", "pm-badges");
+            if (isNSFW) stack.append(el("div", "pm-badge-nsfw", "NSFW"));
+            for (const [letter, tip, color] of marks) {
+                const mark = el("div", "pm-kind", letter);
+                mark.title = tip;
+                mark.style.background = color;
+                stack.append(mark);
+            }
+            return stack;
+        };
+
+        // Thumbnail cards; `small` is the Icon view's sizes.
+        const renderGridView = (filter = "", small = false) => {
+            const cols = small ? browserLayout.iconCols : browserLayout.cols;
+            const itemWidth = small ? browserLayout.iconItemWidth : browserLayout.itemWidth;
+            const thumbWidth = small ? browserLayout.iconThumbWidth : browserLayout.thumbWidth;
+            const thumbHeight = small ? browserLayout.iconThumbHeight : browserLayout.thumbHeight;
+            grid.className = "pm-grid";
+            grid.style.cssText = `grid-template-columns: repeat(${cols}, ${itemWidth}px); gap: ${small ? browserLayout.iconGap : browserLayout.gap}px;`;
             grid.innerHTML = "";
 
             const categoryPrompts = node.prompts[selectedCategory] || {};
@@ -4866,15 +3735,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             const showEditBlank = editMode && !!editPanel;
 
             if (filteredPrompts.length === 0 && !showEditBlank) {
-                const emptyMsg = document.createElement("div");
-                emptyMsg.textContent = filter ? "No matching prompts found" : "No prompts in this category";
-                emptyMsg.style.cssText = `
-                    grid-column: 1 / -1;
-                    text-align: center;
-                    color: #666;
-                    padding: 40px;
-                    font-style: italic;
-                `;
+                const emptyMsg = el("div", "pm-empty", filter ? "No matching prompts found" : "No prompts in this category");
                 grid.appendChild(emptyMsg);
                 return;
             }
@@ -4882,8 +3743,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             const updateCardSelection = (card, promptName) => {
                 const isSel = selectedNames.has(promptName);
                 card.dataset.selectedPrompt = isSel ? "true" : "false";
-                card.style.background = isSel ? UI.accentSoft : UI.cardBg;
-                card.style.borderColor = isSel ? UI.accentBorder : UI.cardBorder;
+                card.classList.toggle("on", isSel);
                 updateSelectButton();
             };
 
@@ -4897,7 +3757,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             filteredPrompts.forEach(promptName => {
                 const promptData = getCategoryPromptEntry(categoryPrompts, promptName, endpointPrefix);
                 const thumbnail = promptData?.thumbnail || DEFAULT_THUMBNAIL;
-                const isSelected = isMultiSelectActive() ? selectedNames.has(promptName) : (promptName === currentPrompt && selectedCategory === currentPromptCategory);
+                const isSelected = promptIsChosen(promptName);
                 const isNSFW = promptData?.nsfw === true || isCategoryNSFW(selectedCategory);
                 const rawWorkflowData = promptData?.workflow_data;
                 const hasWorkflowData = !promptOnly && (
@@ -4907,151 +3767,24 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 const hasComposeData = !promptOnly && hasComposeLikePayload(promptData);
                 const hasPromptPayload = !promptOnly && hasPromptPresetPayload(promptData);
 
-                const card = document.createElement("div");
+                const card = el("div", "pm-card");
                 card.dataset.promptName = promptName;
                 if (isSelected) {
                     card.dataset.selectedPrompt = "true";
+                    card.classList.add("on");
                 }
-                card.style.cssText = `
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    padding: 8px;
-                    background: ${isSelected ? UI.accentSoft : UI.cardBg};
-                    border: 2px solid ${isSelected ? UI.accentBorder : UI.cardBorder};
-                    border-radius: 8px;
-                    cursor: pointer;
-                    transition: all 0.15s ease;
-                    position: relative;
-                `;
 
-                card.onmouseenter = () => {
-                    if (!selectedNames.has(promptName)) {
-                        card.style.background = UI.accentSoft;
-                        card.style.borderColor = UI.accentBorder;
-                    }
-                };
-                card.onmouseleave = () => {
-                    updateCardSelection(card, promptName);
-                };
-
-                // Top-right badge stack: NSFW first, workflow badge under it.
-                const showComposeBadge = hasComposeData;
-                const showManagerBadge = !showComposeBadge && hasPromptManagerPayload(promptData);
-                const showWorkflowBadge = !showComposeBadge && !showManagerBadge && !workflowOnly && hasWorkflowData;
-                const showPromptBadge = showManagerBadge || (!showComposeBadge && workflowOnly && !hasWorkflowData && hasPromptPayload);
-                if (isNSFW || showComposeBadge || showWorkflowBadge || showPromptBadge) {
-                    const badgeStack = document.createElement("div");
-                    badgeStack.style.cssText = `
-                        position: absolute;
-                        top: 4px;
-                        right: 4px;
-                        display: flex;
-                        flex-direction: column;
-                        align-items: flex-end;
-                        gap: 2px;
-                        z-index: 1;
-                    `;
-
-                    if (isNSFW) {
-                        const badge = document.createElement("div");
-                        badge.textContent = "NSFW";
-                        badge.style.cssText = `
-                            background: rgba(204, 0, 0, 0.85);
-                            color: #fff;
-                            font-size: 8px;
-                            font-weight: bold;
-                            padding: 1px 4px;
-                            border-radius: 3px;
-                            line-height: 1.2;
-                        `;
-                        badgeStack.appendChild(badge);
-                    }
-
-                    if (showComposeBadge) {
-                        const isLayoutEntry = hasLayoutPayload(promptData);
-                        const composeBadge = document.createElement("div");
-                        composeBadge.textContent = isLayoutEntry ? "L" : "C";
-                        composeBadge.title = isLayoutEntry ? "Has Layout Data" : "Has Compose Data";
-                        composeBadge.style.cssText = `
-                            width: 14px;
-                            height: 14px;
-                            border-radius: 50%;
-                            background: ${isLayoutEntry ? LAYOUT_BADGE_COLOR : COMPOSE_BADGE_COLOR};
-                            color: #fff;
-                            font-size: 9px;
-                            font-weight: bold;
-                            display: flex;
-                            align-items: center;
-                            justify-content: center;
-                            line-height: 1;
-                        `;
-                        badgeStack.appendChild(composeBadge);
-                    }
-
-                    if (showWorkflowBadge) {
-                        const workflowBadge = document.createElement("div");
-                        workflowBadge.textContent = "R";
-                        workflowBadge.title = "Has Recipe Data";
-                        workflowBadge.style.cssText = `
-                            width: 14px;
-                            height: 14px;
-                            border-radius: 50%;
-                            background: rgba(235, 140, 35, 0.95);
-                            color: #fff;
-                            font-size: 9px;
-                            font-weight: bold;
-                            display: flex;
-                            align-items: center;
-                            justify-content: center;
-                            line-height: 1;
-                        `;
-                        badgeStack.appendChild(workflowBadge);
-                    }
-
-                    if (showPromptBadge) {
-                        const promptBadge = document.createElement("div");
-                        promptBadge.textContent = "P";
-                        promptBadge.title = showManagerBadge ? "Has Prompt Manager Data" : "Prompt Data (Converted to Recipe)";
-                        promptBadge.style.cssText = `
-                            width: 14px;
-                            height: 14px;
-                            border-radius: 50%;
-                            background: rgba(56, 130, 246, 0.96);
-                            color: #fff;
-                            font-size: 9px;
-                            font-weight: bold;
-                            display: flex;
-                            align-items: center;
-                            justify-content: center;
-                            line-height: 1;
-                        `;
-                        badgeStack.appendChild(promptBadge);
-                    }
-
-                    card.appendChild(badgeStack);
-                }
+                // Top-right badge stack: NSFW first, the entry's kind under it.
+                const badges = promptBadges(promptData, { isNSFW, hasWorkflowData, hasComposeData, hasPromptPayload });
+                if (badges) card.appendChild(badges);
 
                 // Thumbnail (using div with background-image to avoid browser extension interference)
-                const thumbWidth = browserLayout.thumbWidth;
-                const thumbHeight = browserLayout.thumbHeight;
-                const thumbDiv = document.createElement("div");
-                thumbDiv.style.cssText = `
-                    width: ${thumbWidth}px;
-                    height: ${thumbHeight}px;
-                    background-image: url(${thumbnail});
-                    background-size: cover;
-                    background-position: center;
-                    border-radius: 6px;
-                    background-color: #1a1a1a;
-                    flex-shrink: 0;
-                    cursor: pointer;
-                `;
+                const thumbDiv = el("div", "pm-thumb");
+                thumbDiv.style.cssText = `width: ${thumbWidth}px; height: ${thumbHeight}px; background-image: url(${thumbnail});`;
                 _attachThumbnailDropHandlers(thumbDiv, node, selectedCategory, promptName, () => renderContent(searchInput.value), endpointPrefix);
 
-                // Add hover preview with proper event handling (if enabled and not placeholder)
-                // Hover preview is only useful in compact mode; disabled when thumbnails are already large.
-                if (compactBrowser && previewEnabled && thumbnail !== DEFAULT_THUMBNAIL) {
+                // A hover preview helps only where the thumbnails are small.
+                if ((small || compactBrowser) && previewEnabled && thumbnail !== DEFAULT_THUMBNAIL) {
                     thumbDiv.addEventListener("mouseenter", (e) => {
                         e.stopPropagation();
                         showPreviewWithDelay(thumbnail, thumbDiv);
@@ -5063,24 +3796,22 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 }
 
                 // Prompt name
-                const nameLabel = document.createElement("div");
-                nameLabel.textContent = promptName;
+                const nameLabel = el("div", "pm-name", promptName);
                 nameLabel.title = promptName;
-                nameLabel.style.cssText = `
-                    margin-top: 8px;
-                    font-size: 12px;
-                    color: #ccc;
-                    text-align: center;
-                    width: 100%;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                    white-space: nowrap;
-                `;
 
                 card.appendChild(thumbDiv);
                 card.appendChild(nameLabel);
 
                 card.onclick = async (e) => {
+                    if (explorerMulti && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+                        applyExplorerSelect(promptName, filteredPrompts, e);
+                        if (editMode && editPanel && !saveUsesEditPanel && selectedNames.size === 1) {
+                            editPanel.loadPrompt(selectedCategory, Array.from(selectedNames)[0]);
+                        }
+                        updateFooterText();
+                        renderContent(searchInput.value);
+                        return;
+                    }
                     if (supportsMultiSelect && (e.shiftKey || e.ctrlKey || e.metaKey)) {
                         enableMultiSelect({ preserveCurrentSelection: true });
                         applyMultiSelectInteraction(promptName, filteredPrompts, e);
@@ -5190,47 +3921,10 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             });
 
             if (showEditBlank) {
-                const blankCard = document.createElement("div");
-                blankCard.style.cssText = `
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    justify-content: center;
-                    padding: 8px;
-                    background: ${UI.cardBg};
-                    border: 2px dashed ${UI.cardBorder};
-                    border-radius: 8px;
-                    cursor: pointer;
-                    transition: all 0.15s ease;
-                    min-height: ${browserLayout.thumbHeight + 34}px;
-                `;
-
-                const blankThumb = document.createElement("div");
-                blankThumb.style.cssText = `
-                    width: ${browserLayout.thumbWidth}px;
-                    height: ${browserLayout.thumbHeight}px;
-                    border-radius: 6px;
-                    background: ${UI.inputBg};
-                    border: 1px dashed ${UI.inputBorder};
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    color: #98a3af;
-                    font-size: 36px;
-                    line-height: 1;
-                `;
-                blankThumb.textContent = "+";
-
-                const blankLabel = document.createElement("div");
-                blankLabel.textContent = "Blank Prompt";
-                blankLabel.style.cssText = `
-                    margin-top: 8px;
-                    font-size: 12px;
-                    color: #ccc;
-                    text-align: center;
-                    width: 100%;
-                    white-space: nowrap;
-                `;
+                const blankCard = el("div", "pm-card blank");
+                const blankThumb = el("div", "pm-thumb blank", "+");
+                blankThumb.style.cssText = `width: ${thumbWidth}px; height: ${thumbHeight}px; font-size: ${small ? 24 : 36}px;`;
+                const blankLabel = el("div", "pm-name", "Blank Prompt");
 
                 blankCard.appendChild(blankThumb);
                 blankCard.appendChild(blankLabel);
@@ -5249,408 +3943,13 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             }
         };
 
-        // ---- Icon (Small Thumbnail) Grid View ----
-        const renderCompactGridView = (filter = "") => {
-            grid.style.cssText = `
-                display: grid;
-                grid-template-columns: repeat(${browserLayout.iconCols}, ${browserLayout.iconItemWidth}px);
-                gap: ${browserLayout.iconGap}px;
-                padding: 4px 0;
-            `;
-            grid.innerHTML = "";
-
-            const categoryPrompts = node.prompts[selectedCategory] || {};
-            const filteredPrompts = getFilteredPrompts(filter);
-            const showEditBlank = editMode && !!editPanel;
-
-            if (filteredPrompts.length === 0 && !showEditBlank) {
-                const emptyMsg = document.createElement("div");
-                emptyMsg.textContent = filter ? "No matching prompts found" : "No prompts in this category";
-                emptyMsg.style.cssText = `
-                    grid-column: 1 / -1;
-                    text-align: center;
-                    color: #666;
-                    padding: 40px;
-                    font-style: italic;
-                `;
-                grid.appendChild(emptyMsg);
-                return;
-            }
-
-            const updateCardSelection = (card, promptName) => {
-                const isSel = selectedNames.has(promptName);
-                card.dataset.selectedPrompt = isSel ? "true" : "false";
-                card.style.background = isSel ? UI.accentSoft : UI.cardBg;
-                card.style.borderColor = isSel ? UI.accentBorder : UI.cardBorder;
-                updateSelectButton();
-            };
-
-            const updateCompactGridSelections = () => {
-                grid.querySelectorAll("[data-prompt-name]").forEach((item) => {
-                    updateCardSelection(item, item.dataset.promptName || "");
-                });
-                updateEditModeLayout();
-            };
-
-            filteredPrompts.forEach(promptName => {
-                const promptData = getCategoryPromptEntry(categoryPrompts, promptName, endpointPrefix);
-                const thumbnail = promptData?.thumbnail || DEFAULT_THUMBNAIL;
-                const isSelected = isMultiSelectActive() ? selectedNames.has(promptName) : (promptName === currentPrompt && selectedCategory === currentPromptCategory);
-                const isNSFW = promptData?.nsfw === true || isCategoryNSFW(selectedCategory);
-                const rawWorkflowData = promptData?.workflow_data;
-                const hasWorkflowData = !promptOnly && (
-                    (typeof rawWorkflowData === "string" && rawWorkflowData.trim().length > 0) ||
-                    (rawWorkflowData && typeof rawWorkflowData === "object" && Object.keys(rawWorkflowData).length > 0)
-                );
-                const hasComposeData = !promptOnly && hasComposeLikePayload(promptData);
-                const hasPromptPayload = !promptOnly && hasPromptPresetPayload(promptData);
-
-                const card = document.createElement("div");
-                card.dataset.promptName = promptName;
-                if (isSelected) {
-                    card.dataset.selectedPrompt = "true";
-                }
-                card.style.cssText = `
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    padding: 8px;
-                    background: ${isSelected ? UI.accentSoft : UI.cardBg};
-                    border: 2px solid ${isSelected ? UI.accentBorder : UI.cardBorder};
-                    border-radius: 8px;
-                    cursor: pointer;
-                    transition: all 0.15s ease;
-                    position: relative;
-                `;
-
-                card.onmouseenter = () => {
-                    if (!selectedNames.has(promptName)) {
-                        card.style.background = UI.accentSoft;
-                        card.style.borderColor = UI.accentBorder;
-                    }
-                };
-                card.onmouseleave = () => {
-                    updateCardSelection(card, promptName);
-                };
-
-                // Top-right badge stack: NSFW first, workflow badge under it.
-                const showComposeBadge = hasComposeData;
-                const showManagerBadge = !showComposeBadge && hasPromptManagerPayload(promptData);
-                const showWorkflowBadge = !showComposeBadge && !showManagerBadge && !workflowOnly && hasWorkflowData;
-                const showPromptBadge = showManagerBadge || (!showComposeBadge && workflowOnly && !hasWorkflowData && hasPromptPayload);
-                if (isNSFW || showComposeBadge || showWorkflowBadge || showPromptBadge) {
-                    const badgeStack = document.createElement("div");
-                    badgeStack.style.cssText = `
-                        position: absolute;
-                        top: 4px;
-                        right: 4px;
-                        display: flex;
-                        flex-direction: column;
-                        align-items: flex-end;
-                        gap: 2px;
-                        z-index: 1;
-                    `;
-
-                    if (isNSFW) {
-                        const badge = document.createElement("div");
-                        badge.textContent = "NSFW";
-                        badge.style.cssText = `
-                            background: rgba(204, 0, 0, 0.85);
-                            color: #fff;
-                            font-size: 8px;
-                            font-weight: bold;
-                            padding: 1px 4px;
-                            border-radius: 3px;
-                            line-height: 1.2;
-                        `;
-                        badgeStack.appendChild(badge);
-                    }
-
-                    if (showComposeBadge) {
-                        const isLayoutEntry = hasLayoutPayload(promptData);
-                        const composeBadge = document.createElement("div");
-                        composeBadge.textContent = isLayoutEntry ? "L" : "C";
-                        composeBadge.title = isLayoutEntry ? "Has Layout Data" : "Has Compose Data";
-                        composeBadge.style.cssText = `
-                            width: 14px;
-                            height: 14px;
-                            border-radius: 50%;
-                            background: ${isLayoutEntry ? LAYOUT_BADGE_COLOR : COMPOSE_BADGE_COLOR};
-                            color: #fff;
-                            font-size: 9px;
-                            font-weight: bold;
-                            display: flex;
-                            align-items: center;
-                            justify-content: center;
-                            line-height: 1;
-                        `;
-                        badgeStack.appendChild(composeBadge);
-                    }
-
-                    if (showWorkflowBadge) {
-                        const workflowBadge = document.createElement("div");
-                        workflowBadge.textContent = "R";
-                        workflowBadge.title = "Has Recipe Data";
-                        workflowBadge.style.cssText = `
-                            width: 14px;
-                            height: 14px;
-                            border-radius: 50%;
-                            background: rgba(235, 140, 35, 0.95);
-                            color: #fff;
-                            font-size: 9px;
-                            font-weight: bold;
-                            display: flex;
-                            align-items: center;
-                            justify-content: center;
-                            line-height: 1;
-                        `;
-                        badgeStack.appendChild(workflowBadge);
-                    }
-
-                    if (showPromptBadge) {
-                        const promptBadge = document.createElement("div");
-                        promptBadge.textContent = "P";
-                        promptBadge.title = showManagerBadge ? "Has Prompt Manager Data" : "Prompt Data (Converted to Recipe)";
-                        promptBadge.style.cssText = `
-                            width: 14px;
-                            height: 14px;
-                            border-radius: 50%;
-                            background: rgba(56, 130, 246, 0.96);
-                            color: #fff;
-                            font-size: 9px;
-                            font-weight: bold;
-                            display: flex;
-                            align-items: center;
-                            justify-content: center;
-                            line-height: 1;
-                        `;
-                        badgeStack.appendChild(promptBadge);
-                    }
-
-                    card.appendChild(badgeStack);
-                }
-
-                // Thumbnail (using div with background-image to avoid browser extension interference)
-                const thumbDiv = document.createElement("div");
-                thumbDiv.style.cssText = `
-                    width: ${browserLayout.iconThumbWidth}px;
-                    height: ${browserLayout.iconThumbHeight}px;
-                    background-image: url(${thumbnail});
-                    background-size: cover;
-                    background-position: center;
-                    border-radius: 6px;
-                    background-color: #1a1a1a;
-                    flex-shrink: 0;
-                    cursor: pointer;
-                `;
-                _attachThumbnailDropHandlers(thumbDiv, node, selectedCategory, promptName, () => renderContent(searchInput.value), endpointPrefix);
-
-                // Hover preview enabled for compact grid thumbnails.
-                if (previewEnabled && thumbnail !== DEFAULT_THUMBNAIL) {
-                    thumbDiv.addEventListener("mouseenter", (e) => {
-                        e.stopPropagation();
-                        showPreviewWithDelay(thumbnail, thumbDiv);
-                    });
-                    thumbDiv.addEventListener("mouseleave", (e) => {
-                        e.stopPropagation();
-                        scheduleHidePreview();
-                    });
-                }
-
-                // Prompt name
-                const nameLabel = document.createElement("div");
-                nameLabel.textContent = promptName;
-                nameLabel.title = promptName;
-                nameLabel.style.cssText = `
-                    margin-top: 8px;
-                    font-size: 12px;
-                    color: #ccc;
-                    text-align: center;
-                    width: 100%;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                    white-space: nowrap;
-                `;
-
-                card.appendChild(thumbDiv);
-                card.appendChild(nameLabel);
-
-                card.onclick = async (e) => {
-                    if (supportsMultiSelect && (e.shiftKey || e.ctrlKey || e.metaKey)) {
-                        enableMultiSelect({ preserveCurrentSelection: true });
-                        applyMultiSelectInteraction(promptName, filteredPrompts, e);
-                        if (editMode && editPanel && !saveUsesEditPanel) {
-                            editPanel.loadPrompt(selectedCategory, promptName);
-                        }
-                        renderContent(searchInput.value);
-                        return;
-                    }
-
-                    if (isMultiSelectActive()) {
-                        const action = applyMultiSelectInteraction(promptName, filteredPrompts, e);
-                        if (action === "rerender") {
-                            if (editMode && editPanel && !saveUsesEditPanel) {
-                                editPanel.loadPrompt(selectedCategory, promptName);
-                            }
-                            renderContent(searchInput.value);
-                            return;
-                        }
-                        if (editMode && editPanel && !saveUsesEditPanel) {
-                            editPanel.loadPrompt(selectedCategory, promptName);
-                        }
-                        updateCardSelection(card, promptName);
-                        updateEditModeLayout();
-                        return;
-                    }
-
-                    if (editMode && editPanel && !saveUsesEditPanel) {
-                        const now = Date.now();
-                        if (editModeLastClickPrompt === promptName && (now - editModeLastClickAt) <= 500) {
-                            resolve({ category: getSelectionCategory(), prompt: promptName, prompts: [promptName] });
-                            cleanup();
-                            return;
-                        }
-                        const loaded = await editPanel.loadPrompt(selectedCategory, promptName);
-                        if (!loaded) return; // user cancelled, keep previous selection
-                        editModeLastClickPrompt = promptName;
-                        editModeLastClickAt = now;
-                        selectedNames.clear();
-                        if (multiCategorySelect) {
-                            Object.keys(selectedByCategory).forEach((cat) => {
-                                selectedByCategory[cat].clear();
-                            });
-                        }
-                        setCurrentPromptSelection(promptName);
-                        renderContent(searchInput.value);
-                        return;
-                    }
-
-                    if (mode === "save") {
-                        selectedSaveName = promptName;
-                        if (saveUsesEditPanel && editPanel?.setPromptName) {
-                            editPanel.setPromptName(promptName);
-                        }
-                        if (saveNameInput) {
-                            saveNameInput.value = promptName;
-                            saveNameInput.focus();
-                            saveNameInput.select();
-                        }
-                        setCurrentPromptSelection(promptName);
-                        updateCompactGridSelections();
-                        return;
-                    }
-
-                    // Normal click: forget any initial pre-selection and select only this prompt.
-                    selectedNames.clear();
-                    if (multiCategorySelect) {
-                        Object.keys(selectedByCategory).forEach((cat) => {
-                            selectedByCategory[cat].clear();
-                        });
-                    }
-                    setCurrentPromptSelection(promptName);
-
-                    if (requireDoubleClickToSelect) {
-                        selectedNames.add(promptName);
-                        updateCompactGridSelections();
-                        return;
-                    }
-
-                    resolve({ category: getSelectionCategory(), prompt: promptName, prompts: [promptName] });
-                    cleanup();
-                };
-
-                if (mode === "save") {
-                    card.ondblclick = async () => {
-                        selectedSaveName = promptName;
-                        if (saveUsesEditPanel && editPanel?.setPromptName) {
-                            editPanel.setPromptName(promptName);
-                        }
-                        if (saveNameInput) {
-                            saveNameInput.value = promptName;
-                        }
-                        setCurrentPromptSelection(promptName);
-                        await handleSaveAction();
-                    };
-                } else if (requireDoubleClickToSelect || isMultiSelectActive()) {
-                    card.ondblclick = () => {
-                        resolve({ category: getSelectionCategory(), prompt: promptName, prompts: [promptName] });
-                        cleanup();
-                    };
-                }
-
-                card.oncontextmenu = (e) => promptContextMenu(e, promptName);
-
-                grid.appendChild(card);
-            });
-
-            if (showEditBlank) {
-                const blankCard = document.createElement("div");
-                blankCard.style.cssText = `
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    justify-content: center;
-                    padding: 8px;
-                    background: ${UI.cardBg};
-                    border: 2px dashed ${UI.cardBorder};
-                    border-radius: 8px;
-                    cursor: pointer;
-                    transition: all 0.15s ease;
-                `;
-
-                const blankThumb = document.createElement("div");
-                blankThumb.style.cssText = `
-                    width: ${browserLayout.iconThumbWidth}px;
-                    height: ${browserLayout.iconThumbHeight}px;
-                    border-radius: 6px;
-                    background: ${UI.inputBg};
-                    border: 1px dashed ${UI.inputBorder};
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    color: #98a3af;
-                    font-size: 24px;
-                    line-height: 1;
-                `;
-                blankThumb.textContent = "+";
-
-                const blankLabel = document.createElement("div");
-                blankLabel.textContent = "Blank Prompt";
-                blankLabel.style.cssText = `
-                    margin-top: 8px;
-                    font-size: 12px;
-                    color: #ccc;
-                    text-align: center;
-                    width: 100%;
-                    white-space: nowrap;
-                `;
-
-                blankCard.appendChild(blankThumb);
-                blankCard.appendChild(blankLabel);
-                blankCard.onclick = () => {
-                    setBlankPromptSelection();
-                    if (typeof editPanel.clearPrompt === "function") {
-                        editPanel.clearPrompt();
-                    }
-                    if (typeof editPanel.showPromptSettings === "function") {
-                        editPanel.showPromptSettings();
-                    }
-                    renderContent(searchInput.value);
-                };
-
-                grid.appendChild(blankCard);
-            }
-        };
+        // ---- Icon (Small Thumbnail) Grid View: the grid at icon sizes ----
+        const renderCompactGridView = (filter = "") => renderGridView(filter, true);
 
         // ---- List View ----
         const renderListView = (filter = "") => {
-            grid.style.cssText = `
-                display: flex;
-                flex-direction: column;
-                gap: 0;
-                padding: 0;
-                position: relative;
-            `;
+            grid.className = "pm-list";
+            grid.style.cssText = "";
             grid.innerHTML = "";
 
             const categoryPrompts = node.prompts[selectedCategory] || {};
@@ -5658,14 +3957,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             const showEditBlank = editMode && !!editPanel;
 
             if (filteredPrompts.length === 0 && !showEditBlank) {
-                const emptyMsg = document.createElement("div");
-                emptyMsg.textContent = filter ? "No matching prompts found" : "No prompts in this category";
-                emptyMsg.style.cssText = `
-                    text-align: center;
-                    color: #666;
-                    padding: 40px;
-                    font-style: italic;
-                `;
+                const emptyMsg = el("div", "pm-empty", filter ? "No matching prompts found" : "No prompts in this category");
                 grid.appendChild(emptyMsg);
                 return;
             }
@@ -5673,10 +3965,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             const updateRowSelection = (row, promptName) => {
                 const isSel = selectedNames.has(promptName);
                 row.dataset.selectedPrompt = isSel ? "true" : "false";
-                row.style.background = isSel ? UI.accentSoft : 'transparent';
-                row.style.outline = isSel ? `2px solid ${UI.accentBorder}` : "none";
-                row.style.outlineOffset = isSel ? "-2px" : "0";
-                row.style.boxShadow = isSel ? `0 0 8px ${UI.accentSoft}` : "none";
+                row.classList.toggle("on", isSel);
                 updateSelectButton();
             };
 
@@ -5714,7 +4003,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 grid-template-columns: ${listColumns};
                 gap: 0;
                 padding: 0 8px 6px 8px;
-                border-bottom: 1px solid rgba(148,163,184,0.2);
+                border-bottom: 1px solid ${T.rule};
                 margin-bottom: 4px;
                 align-items: center;
                 position: relative;
@@ -5734,7 +4023,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 }
                 hDiv.style.cssText = `
                     font-size: 10px;
-                    color: #888;
+                    color: ${T.faint};
                     font-weight: bold;
                     text-transform: uppercase;
                     text-align: ${i === 0 ? 'center' : (!promptOnly && i >= 3 ? 'center' : 'left')};
@@ -5849,7 +4138,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             filteredPrompts.forEach(promptName => {
                 const promptData = getCategoryPromptEntry(categoryPrompts, promptName, endpointPrefix);
                 const thumbnail = promptData?.thumbnail || DEFAULT_THUMBNAIL;
-                const isSelected = isMultiSelectActive() ? selectedNames.has(promptName) : (promptName === currentPrompt && selectedCategory === currentPromptCategory);
+                const isSelected = promptIsChosen(promptName);
                 const isNSFW = promptData?.nsfw === true || isCategoryNSFW(selectedCategory);
                 const rawWorkflowData = promptData?.workflow_data;
                 const hasWorkflowData = !promptOnly && (
@@ -5867,28 +4156,8 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 if (isSelected) {
                     row.dataset.selectedPrompt = "true";
                 }
-                row.style.cssText = `
-                    display: grid;
-                    grid-template-columns: ${listColumns};
-                    gap: 0;
-                    padding: 0 8px;
-                    background: ${isSelected ? UI.accentSoft : 'transparent'};
-                    border-radius: 4px;
-                    cursor: pointer;
-                    align-items: center;
-                    transition: background 0.1s ease;
-                    outline: ${isSelected ? `2px solid ${UI.accentBorder}` : "none"};
-                    outline-offset: ${isSelected ? "-2px" : "0"};
-                    box-shadow: ${isSelected ? `0 0 8px ${UI.accentSoft}` : "none"};
-                `;
-                row.onmouseenter = () => {
-                    if (!selectedNames.has(promptName)) {
-                        row.style.background = '#2a2a2a';
-                        row.style.outline = `1px solid ${UI.accentBorder}`;
-                        row.style.outlineOffset = "-1px";
-                    }
-                };
-                row.onmouseleave = () => { updateRowSelection(row, promptName); };
+                row.className = isSelected ? "pm-row on" : "pm-row";
+                row.style.gridTemplateColumns = listColumns;
 
                 // Thumbnail icon (using div with background-image to avoid browser extension interference)
                 const thumbWrap = document.createElement("div");
@@ -5900,17 +4169,8 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                     margin: 0 auto;
                 `;
 
-                const thumbDiv = document.createElement("div");
-                thumbDiv.style.cssText = `
-                    width: 36px;
-                    height: 36px;
-                    background-image: url(${thumbnail});
-                    background-size: cover;
-                    background-position: center;
-                    border-radius: 4px;
-                    background-color: #1a1a1a;
-                    cursor: pointer;
-                `;
+                const thumbDiv = el("div", "pm-thumb");
+                thumbDiv.style.cssText = `width: 36px; height: 36px; background-image: url(${thumbnail});`;
                 _attachThumbnailDropHandlers(thumbDiv, node, selectedCategory, promptName, () => renderContent(searchInput.value), endpointPrefix);
 
                 // Add hover preview with proper event handling (if enabled and not placeholder)
@@ -5928,83 +4188,10 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 thumbWrap.appendChild(thumbDiv);
 
                 const hasComposeData = !promptOnly && hasComposeLikePayload(promptData);
-                const showComposeBadge = hasComposeData;
-                const showManagerBadge = !showComposeBadge && hasPromptManagerPayload(promptData);
-                const showWorkflowBadge = !showComposeBadge && !showManagerBadge && !workflowOnly && hasWorkflowData;
-                const showPromptBadge = showManagerBadge || (!showComposeBadge && workflowOnly && !hasWorkflowData && hasPromptPayload);
-                if (showComposeBadge) {
-                    const isLayoutEntry = hasLayoutPayload(promptData);
-                    const composeBadge = document.createElement("div");
-                    composeBadge.textContent = isLayoutEntry ? "L" : "C";
-                    composeBadge.title = isLayoutEntry ? "Has Layout Data" : "Has Compose Data";
-                    composeBadge.style.cssText = `
-                        position: absolute;
-                        right: -2px;
-                        bottom: -2px;
-                        width: 12px;
-                        height: 12px;
-                        border-radius: 50%;
-                        background: ${isLayoutEntry ? LAYOUT_BADGE_COLOR : COMPOSE_BADGE_COLOR};
-                        color: #fff;
-                        font-size: 8px;
-                        font-weight: bold;
-                        display: flex;
-                        align-items: center;
-                        justify-content: center;
-                        line-height: 1;
-                        border: 1px solid rgba(0, 0, 0, 0.4);
-                        z-index: 1;
-                    `;
-                    thumbWrap.appendChild(composeBadge);
-                }
-                if (showWorkflowBadge) {
-                    const workflowBadge = document.createElement("div");
-                    workflowBadge.textContent = "R";
-                    workflowBadge.title = "Has Recipe Data";
-                    workflowBadge.style.cssText = `
-                        position: absolute;
-                        right: -2px;
-                        bottom: -2px;
-                        width: 12px;
-                        height: 12px;
-                        border-radius: 50%;
-                        background: rgba(235, 140, 35, 0.95);
-                        color: #fff;
-                        font-size: 8px;
-                        font-weight: bold;
-                        display: flex;
-                        align-items: center;
-                        justify-content: center;
-                        line-height: 1;
-                        border: 1px solid rgba(0, 0, 0, 0.4);
-                        z-index: 1;
-                    `;
-                    thumbWrap.appendChild(workflowBadge);
-                }
-
-                if (showPromptBadge) {
-                    const promptBadge = document.createElement("div");
-                    promptBadge.textContent = "P";
-                    promptBadge.title = showManagerBadge ? "Has Prompt Manager Data" : "Prompt Data (Converted to Recipe)";
-                    promptBadge.style.cssText = `
-                        position: absolute;
-                        right: -2px;
-                        bottom: -2px;
-                        width: 12px;
-                        height: 12px;
-                        border-radius: 50%;
-                        background: rgba(56, 130, 246, 0.96);
-                        color: #fff;
-                        font-size: 8px;
-                        font-weight: bold;
-                        display: flex;
-                        align-items: center;
-                        justify-content: center;
-                        line-height: 1;
-                        border: 1px solid rgba(0, 0, 0, 0.4);
-                        z-index: 1;
-                    `;
-                    thumbWrap.appendChild(promptBadge);
+                const badges = promptBadges(promptData, { isNSFW: false, hasWorkflowData, hasComposeData, hasPromptPayload });
+                if (badges) {
+                    badges.classList.add("corner");
+                    thumbWrap.appendChild(badges);
                 }
 
                 // Name + optional NSFW badge
@@ -6020,26 +4207,10 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 const nameSpan = document.createElement("span");
                 nameSpan.textContent = promptName;
                 nameSpan.title = promptName;
-                nameSpan.style.cssText = `
-                    font-size: 13px;
-                    color: #ddd;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                `;
+                nameSpan.className = "pm-row-name";
                 nameDiv.appendChild(nameSpan);
                 if (isNSFW) {
-                    const badge = document.createElement("span");
-                    badge.textContent = "NSFW";
-                    badge.style.cssText = `
-                        background: rgba(204, 0, 0, 0.85);
-                        color: #fff;
-                        font-size: 8px;
-                        font-weight: bold;
-                        padding: 1px 4px;
-                        border-radius: 3px;
-                        flex-shrink: 0;
-                    `;
+                    const badge = el("span", "pm-badge-nsfw", "NSFW");
                     nameDiv.appendChild(badge);
                 }
 
@@ -6048,7 +4219,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 const promptDiv = document.createElement("div");
                 promptDiv.style.cssText = `
                     font-size: 12px;
-                    color: #9fb0c3;
+                    color: ${T.label};
                     padding: 4px 16px;
                     box-sizing: border-box;
                     white-space: nowrap;
@@ -6075,7 +4246,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                     d.textContent = n > 0 ? n : "—";
                     d.style.cssText = `
                         font-size: 12px;
-                        color: ${n > 0 ? '#aaa' : '#555'};
+                        color: ${n > 0 ? T.label : T.faint};
                         text-align: center;
                         padding: 4px 16px;
                         box-sizing: border-box;
@@ -6093,6 +4264,15 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 }
 
                 row.onclick = async (e) => {
+                    if (explorerMulti && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+                        applyExplorerSelect(promptName, filteredPrompts, e);
+                        if (editMode && editPanel && !saveUsesEditPanel && selectedNames.size === 1) {
+                            editPanel.loadPrompt(selectedCategory, Array.from(selectedNames)[0]);
+                        }
+                        updateFooterText();
+                        renderContent(searchInput.value);
+                        return;
+                    }
                     if (supportsMultiSelect && (e.shiftKey || e.ctrlKey || e.metaKey)) {
                         enableMultiSelect({ preserveCurrentSelection: true });
                         applyMultiSelectInteraction(promptName, filteredPrompts, e);
@@ -6201,54 +4381,21 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             });
 
             if (showEditBlank) {
-                const row = document.createElement("div");
+                const row = el("div", "pm-row");
                 row.dataset.pmListRow = "true";
-                row.style.cssText = `
-                    display: grid;
-                    grid-template-columns: ${listColumns};
-                    gap: 0;
-                    padding: 0 8px;
-                    background: transparent;
-                    border-radius: 4px;
-                    cursor: pointer;
-                    align-items: center;
-                    transition: background 0.1s ease;
-                    outline: none;
-                    outline-offset: 0;
-                    box-shadow: none;
-                `;
+                row.style.gridTemplateColumns = listColumns;
 
-                const blankThumbWrap = document.createElement("div");
-                blankThumbWrap.style.cssText = `
-                    width: 36px;
-                    height: 36px;
-                    margin: 0 auto;
-                    border-radius: 4px;
-                    background: ${UI.inputBg};
-                    border: 1px dashed ${UI.inputBorder};
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    color: #98a3af;
-                    font-size: 20px;
-                    line-height: 1;
-                `;
-                blankThumbWrap.textContent = "+";
+                const blankThumbWrap = el("div", "pm-thumb blank", "+");
+                blankThumbWrap.style.cssText = "width: 36px; height: 36px; margin: 0 auto; font-size: 20px;";
 
-                const blankName = document.createElement("div");
-                blankName.textContent = "Blank Prompt";
-                blankName.style.cssText = `
-                    font-size: 13px;
-                    color: #ddd;
-                    padding: 4px 16px;
-                    box-sizing: border-box;
-                `;
+                const blankName = el("div", "pm-row-name", "Blank Prompt");
+                blankName.style.padding = "4px 16px";
 
                 const blankPrompt = document.createElement("div");
                 blankPrompt.textContent = "New empty prompt";
                 blankPrompt.style.cssText = `
                     font-size: 12px;
-                    color: #9fb0c3;
+                    color: ${T.label};
                     padding: 4px 16px;
                     box-sizing: border-box;
                     white-space: nowrap;
@@ -6263,7 +4410,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                     const dash = () => {
                         const d = document.createElement("div");
                         d.textContent = "—";
-                        d.style.cssText = `font-size: 12px; color: #555; text-align: center; padding: 4px 16px; box-sizing: border-box;`;
+                        d.style.cssText = `font-size: 12px; color: ${T.faint}; text-align: center; padding: 4px 16px; box-sizing: border-box;`;
                         return d;
                     };
                     row.appendChild(dash());
@@ -6306,6 +4453,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
         const ensurePromptTextTooltip = () => {
             if (promptTextTooltip) return promptTextTooltip;
             promptTextTooltip = document.createElement("div");
+            themePackElement(promptTextTooltip);
             promptTextTooltip.setAttribute("data-pm-prompt-text-tooltip", "true");
             promptTextTooltip.style.cssText = `
                 position: fixed;
@@ -6315,15 +4463,14 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 overflow: auto;
                 white-space: pre-wrap;
                 word-break: break-word;
-                background: ${UI.panel};
-                border: 1px solid ${UI.accentBorder};
-                border-radius: 8px;
-                color: ${UI.textPrimary || "#ddd"};
-                font-size: 15px;
-                line-height: 1.55;
+                background: ${T.panel};
+                border: 1px solid ${T.plateEdge};
+                border-radius: ${RADIUS_CARD}px;
+                color: ${T.inkSoft};
+                font: 14px/1.55 ${FONT};
                 padding: 12px 14px;
                 box-shadow: 0 10px 28px rgba(0,0,0,0.55);
-                z-index: 10003;
+                z-index: ${Z_MENU};
                 pointer-events: none;
             `;
             document.body.appendChild(promptTextTooltip);
@@ -6363,16 +4510,17 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
         const createHoverPreview = () => {
             if (!hoverPreview) {
                 hoverPreview = document.createElement("div");
+                themePackElement(hoverPreview);
                 hoverPreview.setAttribute('data-pm-thumbnail-preview', 'true');
                 hoverPreview.style.cssText = `
                     position: fixed;
                     pointer-events: none;
-                    z-index: 10001;
+                    z-index: ${Z_MENU};
                     display: none;
-                    border: 2px solid ${UI.inputBorder};
-                    border-radius: 8px;
+                    border: 1px solid ${T.plateEdge};
+                    border-radius: ${RADIUS_CARD}px;
                     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.8);
-                    background-color: #1a1a1a;
+                    background-color: ${T.card};
                     background-size: contain;
                     background-position: center;
                     background-repeat: no-repeat;
@@ -6528,25 +4676,14 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             renderContent(searchInput.value);
         };
 
-        viewModeBtn.onclick = () => {
-            if (compactBrowser) {
-                // Compact mode: only Grid and List make sense.
-                currentViewMode = currentViewMode === "grid" ? "list" : "grid";
-            } else {
-                // Full mode: cycle Grid (large) -> Icon (medium) -> List (small) -> Grid.
-                if (currentViewMode === "grid") {
-                    currentViewMode = "icon";
-                } else if (currentViewMode === "icon") {
-                    currentViewMode = "list";
-                } else {
-                    currentViewMode = "grid";
-                }
-            }
+        function setBrowserViewMode(mode) {
+            if (mode === currentViewMode) return;
+            currentViewMode = mode;
             setViewMode(currentViewMode, browserPrefScope);
             localStorage.setItem(getViewModeStorageKey(browserPrefScope), currentViewMode);
             updateViewModeBtn();
             renderContent(searchInput.value);
-        };
+        }
 
         let saveNameInput = null;
         let saveActionButton = null;
@@ -6581,8 +4718,6 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                     "Overwrite Prompt",
                     `Prompt "${name}" already exists in category "${categoryLabel}". Do you want to replace it?`,
                     "Replace",
-                    "#c44",
-                    false
                 );
                 if (!overwrite) {
                     return;
@@ -6634,7 +4769,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             margin-bottom: 0;
             font-size: 12px;
             line-height: 1.35;
-            color: #8a95a6;
+            color: ${T.faint};
             text-align: center;
         `;
 
@@ -6646,28 +4781,16 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 align-items: center;
                 margin-top: 8px;
                 padding-top: 8px;
-                border-top: 1px solid ${UI.sectionBorder};
+                border-top: 1px solid ${T.rule};
             `;
 
             if (!saveUsesEditPanel) {
-                saveNameInput = document.createElement("input");
+                saveNameInput = el("input", "fbui-text");
                 saveNameInput.type = "text";
+                saveNameInput.spellcheck = false;
                 saveNameInput.value = selectedSaveName;
                 saveNameInput.placeholder = saveNamePlaceholder;
-                saveNameInput.style.cssText = `
-                    flex: 1;
-                    min-width: 0;
-                    padding: 7px 10px;
-                    background: ${UI.inputBg};
-                    border: 1px solid ${UI.inputBorder};
-                    border-radius: 4px;
-                    color: #fff;
-                    font-size: 13px;
-                    box-sizing: border-box;
-                    outline: none;
-                `;
-                saveNameInput.onfocus = () => saveNameInput.style.borderColor = UI.accent;
-                saveNameInput.onblur = () => saveNameInput.style.borderColor = UI.inputBorder;
+                saveNameInput.style.cssText = "flex: 1; min-width: 0; user-select: text;";
                 saveNameInput.onkeydown = async (e) => {
                     if (e.key === "Enter") {
                         e.preventDefault();
@@ -6677,34 +4800,12 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 };
             }
 
-            saveActionButton = document.createElement("button");
-            saveActionButton.textContent = saveButtonText;
-            saveActionButton.style.cssText = `
-                background: #2b6d3a;
-                border: 1px solid #4a9158;
-                color: #fff;
-                padding: 7px 14px;
-                border-radius: 4px;
-                cursor: pointer;
-                font-size: 13px;
-                white-space: nowrap;
-            `;
+            saveActionButton = button(saveButtonText, { primary: true });
             saveActionButton.onclick = async () => {
                 await handleSaveAction();
             };
 
-            cancelSaveButton = document.createElement("button");
-            cancelSaveButton.textContent = "Cancel";
-            cancelSaveButton.style.cssText = `
-                background: #313843;
-                border: 1px solid #5f6773;
-                color: #ccc;
-                padding: 7px 12px;
-                border-radius: 4px;
-                cursor: pointer;
-                font-size: 13px;
-                white-space: nowrap;
-            `;
+            cancelSaveButton = button("Cancel");
             cancelSaveButton.onclick = () => {
                 resolve(null);
                 cleanup();
@@ -6715,7 +4816,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             }
             saveBar.appendChild(cancelSaveButton);
             saveBar.appendChild(saveActionButton);
-        } else if (supportsMultiSelect) {
+        } else if (stickyMultiSelect) {
             saveBar.style.cssText = `
                 display: flex;
                 gap: 8px;
@@ -6723,7 +4824,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 justify-content: space-between;
                 margin-top: 8px;
                 padding-top: 8px;
-                border-top: 1px solid ${UI.sectionBorder};
+                border-top: 1px solid ${T.rule};
             `;
 
             const selectionTools = document.createElement("div");
@@ -6740,18 +4841,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 gap: 8px;
             `;
 
-            const clearSelectionBtn = document.createElement("button");
-            clearSelectionBtn.textContent = "Clear";
-            clearSelectionBtn.style.cssText = `
-                background: #313843;
-                border: 1px solid #5f6773;
-                color: #ccc;
-                padding: 7px 12px;
-                border-radius: 4px;
-                cursor: pointer;
-                font-size: 13px;
-                white-space: nowrap;
-            `;
+            const clearSelectionBtn = button("Clear");
             clearSelectionBtn.onclick = () => {
                 selectedNames.clear();
                 if (multiCategorySelect) {
@@ -6765,18 +4855,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 renderContent(searchInput.value);
             };
 
-            const selectAllBtn = document.createElement("button");
-            selectAllBtn.textContent = "Select All";
-            selectAllBtn.style.cssText = `
-                background: #313843;
-                border: 1px solid #5f6773;
-                color: #ccc;
-                padding: 7px 12px;
-                border-radius: 4px;
-                cursor: pointer;
-                font-size: 13px;
-                white-space: nowrap;
-            `;
+            const selectAllBtn = button("Select All");
             selectAllBtn.onclick = () => {
                 const visiblePrompts = getFilteredPrompts(searchInput.value);
                 visiblePrompts.forEach((promptName) => selectedNames.add(promptName));
@@ -6788,18 +4867,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 renderContent(searchInput.value);
             };
 
-            const cancelBtn = document.createElement("button");
-            cancelBtn.textContent = "Cancel";
-            cancelBtn.style.cssText = `
-                background: #313843;
-                border: 1px solid #5f6773;
-                color: #ccc;
-                padding: 7px 12px;
-                border-radius: 4px;
-                cursor: pointer;
-                font-size: 13px;
-                white-space: nowrap;
-            `;
+            const cancelBtn = button("Cancel");
             cancelBtn.onclick = () => {
                 resolve(null);
                 cleanup();
@@ -6832,20 +4900,9 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                 return result;
             };
 
-            const selectBtn = document.createElement("button");
-            selectBtn.textContent = useComposerMultiSelectActions
+            const selectBtn = button(useComposerMultiSelectActions
                 ? `Add as 1 Prompt (${selectedNames.size})`
-                : `Select (${selectedNames.size})`;
-            selectBtn.style.cssText = `
-                background: #2b6d3a;
-                border: 1px solid #4a9158;
-                color: #fff;
-                padding: 7px 14px;
-                border-radius: 4px;
-                cursor: pointer;
-                font-size: 13px;
-                white-space: nowrap;
-            `;
+                : `Select (${selectedNames.size})`, { primary: true });
             updateSelectButton = () => {
                 const count = multiCategorySelect
                     ? Object.values(selectedByCategory).reduce((sum, set) => sum + set.size, 0)
@@ -6854,13 +4911,9 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
                     ? `Add as 1 Prompt (${count})`
                     : `Select (${count})`;
                 selectBtn.disabled = count === 0;
-                selectBtn.style.opacity = count === 0 ? "0.55" : "1";
-                selectBtn.style.cursor = count === 0 ? "default" : "pointer";
                 if (addAllPromptsBtn) {
                     addAllPromptsBtn.textContent = `Add All Prompts (${count})`;
                     addAllPromptsBtn.disabled = count === 0;
-                    addAllPromptsBtn.style.opacity = count === 0 ? "0.55" : "1";
-                    addAllPromptsBtn.style.cursor = count === 0 ? "default" : "pointer";
                 }
             };
             selectBtn.addEventListener("click", (e) => {
@@ -6874,17 +4927,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
 
             let addAllPromptsBtn = null;
             if (useComposerMultiSelectActions) {
-                addAllPromptsBtn = document.createElement("button");
-                addAllPromptsBtn.style.cssText = `
-                    background: #2b6d3a;
-                    border: 1px solid #4a9158;
-                    color: #fff;
-                    padding: 7px 14px;
-                    border-radius: 4px;
-                    cursor: pointer;
-                    font-size: 13px;
-                    white-space: nowrap;
-                `;
+                addAllPromptsBtn = button("", { primary: true });
                 addAllPromptsBtn.addEventListener("click", (e) => {
                     e.stopPropagation();
                     if (addAllPromptsBtn.disabled) {
@@ -6913,7 +4956,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
             updateSelectionToolbar();
         }
 
-        if (mode === "save" || supportsMultiSelect) {
+        if (mode === "save" || stickyMultiSelect) {
             footer.appendChild(saveBar);
         }
 
@@ -6926,15 +4969,22 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
         footer.appendChild(footerHint);
 
         updateFooterText = () => {
-            footerHint.textContent = mode === "save"
-                ? "Right-click a prompt or category for more options (thumbnails, NSFW, delete). Single-click fills name; double-click replaces."
-                : ((supportsMultiSelect && multiSelectMode)
-                    ? (multiCategorySelect
-                        ? "Multi-select is ON. Select prompts across categories. Shift+click for range selection. Right-click selected prompts for batch actions."
-                        : "Multi-select is ON. Click prompts to select/deselect, Shift+click for range selection, and right-click selected prompts for batch actions.")
-                    : (requireDoubleClickToSelect
-                        ? "Click a prompt to select it. Double-click it to send it. Right-click a prompt or category for more options."
-                        : "Right-click a prompt or category for more options (thumbnails, NSFW, delete). Turn Multi on for batch actions."));
+            const explorerHint = selectedNames.size > 1
+                ? "Several prompts are selected. Ctrl+click adds or removes, Shift+click selects a range. Click without Ctrl or Shift to select one. Right-click the selection to move or delete."
+                : "Ctrl+click adds or removes a prompt, Shift+click selects a range. A click without Ctrl or Shift selects that prompt alone. Right-click several selected prompts to move or delete.";
+            footerHint.textContent = explorerMulti
+                ? (mode === "save" ? `${explorerHint} Double-click replaces the saved prompt.` : explorerHint)
+                : (mode === "save"
+                    ? ((supportsMultiSelect && multiSelectMode)
+                        ? "Multi-select is on. Click to select, Shift+click for a range, and right-click the selection to move or delete."
+                        : "Right-click a prompt or category for more options (thumbnails, NSFW, delete). Single-click fills the name; double-click replaces.")
+                    : ((supportsMultiSelect && multiSelectMode)
+                        ? (multiCategorySelect
+                            ? "Multi-select is ON. Select prompts across categories. Shift+click for range selection. Right-click selected prompts for batch actions."
+                            : "Multi-select is ON. Click prompts to select/deselect, Shift+click for range selection, and right-click selected prompts for batch actions.")
+                        : (requireDoubleClickToSelect
+                            ? "Click a prompt to select it. Double-click it to send it. Right-click a prompt or category for more options."
+                            : "Right-click a prompt or category for more options (thumbnails, NSFW, delete).")));
         };
         updateFooterText();
 
@@ -7010,6 +5060,7 @@ async function standaloneShowThumbnailBrowser(node, currentCategory, currentProm
         window.addEventListener("resize", handleWindowResize);
 
         document.body.appendChild(overlay);
+        themePackElement(dialog);
         document.body.appendChild(dialog);
         updateEditModeLayout();
         if (saveUsesEditPanel && editPanel?.loadDraft) {
@@ -7042,6 +5093,7 @@ function standaloneOpenPromptBrowserForSave(options = {}) {
         contentFilterCycle: options.contentFilterCycle,
         onContentFilterChange: options.onContentFilterChange,
         saveWithEditPanel: options.saveWithEditPanel === true,
+        saveDraftHint: options.saveDraftHint,
         showNSFWOnOpen: options.showNSFWOnOpen === true,
         saveDraft: options.saveDraft,
         endpointPrefix: options.endpointPrefix,
