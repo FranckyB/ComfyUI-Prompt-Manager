@@ -10,7 +10,7 @@ Allows for Saving and Loading prompts quickly using the Prompt Browser UI.
     - If not set, a Pop Up will ask you to select the model to use for generation.
   - Enable Edit mode to enable writing Prompts directly in the Browser.
     - Be sure to save the prompt before generating its thumbnail
-    - Use the load icon on the thumbnail to preview the latest saved Save Image+ output; save the prompt to keep it. For batches, the last saved image is used. Outputs are tracked only while this browser session is open; run a workflow with saving enabled if none is available.
+    - Use the floppy disk icon on the thumbnail to open the file browser in the output folder and pick an image; save the prompt to keep it.
   - Right click provides other options such as:
     - Tagging as NSFW (filtering by default can be enabled in prefs)
     - Moving or Renaming

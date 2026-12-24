@@ -1,12 +1,12 @@
 import { normalizeComposerSubjectType, saveComposerCategorySettings, saveComposerTypeSettings } from "./prompt_composer_common.js";
 import { api } from "../../scripts/api.js";
 import { getCategoryPromptEntries, getCategoryPromptEntriesForEndpoint, getCategoryPromptEntryForEndpoint } from "./prompt_store_adapters.js";
-import { mediaFileUrl } from "./path_browser.js";
+import { BROWSER_ROUTES, mediaFileUrl } from "./path_browser.js";
 import { PM_UI_PALETTE } from "./ui_palette.js";
 import { button as kitButton, ICONS } from "./fbui/controls.js";
 import { RADIUS, T } from "./fbui/theme.js";
 import { resizeImageToThumbnail } from "./prompt_thumbnail_clipboard.js";
-import { fetchSavedImage, getLatestSavedImage } from "./prompt_latest_image.js";
+import { createFileBrowserModal } from "./file_browser.js";
 
 // Placeholder thumbnail. Defined locally (NOT imported from prompt_manager_advanced.js)
 // to break the module cycle:
@@ -2014,43 +2014,54 @@ export function createPromptBrowserEditPanel(options) {
         justifyContent: "flex-end",
     });
 
-    const latestImageBtn = kitButton("", { icon: ICONS.load, title: "Use latest saved image from Save Image+", onClick: async () => {
-        const image = getLatestSavedImage();
-        if (!image) {
-            await _showInfo("No Saved Image", "No Save Image+ output has been received in this browser session. Run a workflow with saving enabled first.");
-            return;
+    async function fetchThumbnailImageFile(absPath) {
+        const response = await api.fetchApi(`${BROWSER_ROUTES.file}?path=${encodeURIComponent(absPath)}`);
+        if (!response.ok) throw new Error(`Image request failed (HTTP ${response.status}).`);
+        const blob = await response.blob();
+        if (blob.type && !blob.type.startsWith("image/")) {
+            throw new Error("The selected file is not a supported image.");
         }
-        const revision = thumbnailRevision;
-        const category = currentCategory;
-        const promptName = currentPromptName;
-        const pending = pendingThumbnail;
-        imagePending = true;
-        latestImageBtn.disabled = true;
-        try {
-            const file = await fetchSavedImage(image);
-            const thumbnail = await resizeImageToThumbnail(file, 200);
-            if (!latestImageBtn.isConnected) return;
-            if (revision !== thumbnailRevision || category !== currentCategory || promptName !== currentPromptName || pending !== pendingThumbnail) {
-                await _showInfo("Thumbnail Not Applied", "The prompt or thumbnail changed while loading the image. Try again if needed.");
-                return;
+        return blob;
+    }
+
+    const pickThumbnailBtn = kitButton("", { icon: ICONS.save, title: "Choose an image from the output folder", onClick: () => {
+        createFileBrowserModal("", async (absPath) => {
+            const revision = thumbnailRevision;
+            const category = currentCategory;
+            const promptName = currentPromptName;
+            const pending = pendingThumbnail;
+            imagePending = true;
+            pickThumbnailBtn.disabled = true;
+            try {
+                const file = await fetchThumbnailImageFile(absPath);
+                const thumbnail = await resizeImageToThumbnail(file, 200);
+                if (!pickThumbnailBtn.isConnected) return;
+                if (revision !== thumbnailRevision || category !== currentCategory || promptName !== currentPromptName || pending !== pendingThumbnail) {
+                    await _showInfo("Thumbnail Not Applied", "The prompt or thumbnail changed while loading the image. Try again if needed.");
+                    return;
+                }
+                pendingThumbnail = thumbnail;
+                thumbnailRevision++;
+                updateThumbnailDisplay(thumbnail);
+                updatePromptManagerSaveSummary();
+                _onChange();
+            } catch (error) {
+                console.error("[PromptBrowserEdit] Could not load selected image:", error);
+                if (pickThumbnailBtn.isConnected) {
+                    await _showInfo("Image Load Failed", `Could not load the selected image. ${String(error?.message || error)}`);
+                }
+            } finally {
+                imagePending = false;
+                pickThumbnailBtn.disabled = thumbnailBusy > 0;
             }
-            pendingThumbnail = thumbnail;
-            thumbnailRevision++;
-            updateThumbnailDisplay(thumbnail);
-            updatePromptManagerSaveSummary();
-            _onChange();
-        } catch (error) {
-            console.error("[PromptBrowserEdit] Could not load latest image:", error);
-            if (latestImageBtn.isConnected) {
-                await _showInfo("Latest Image Failed", `Could not load the saved image. ${String(error?.message || error)}`);
-            }
-        } finally {
-            imagePending = false;
-            latestImageBtn.disabled = thumbnailBusy > 0;
-        }
+        }, "output", {
+            navKind: "media",
+            allowedTypes: ["image"],
+            defaultFilter: "image",
+        });
     } });
-    latestImageBtn.setAttribute("aria-label", "Use latest saved image from Save Image+");
-    Object.assign(latestImageBtn.style, { position: "absolute", top: "8px", left: "8px" });
+    pickThumbnailBtn.setAttribute("aria-label", "Choose an image from the output folder");
+    Object.assign(pickThumbnailBtn.style, { position: "absolute", top: "8px", left: "8px" });
 
     const saveNewBtn = createButton("Save New", async () => {
         await doSavePrompt(false);
@@ -2158,7 +2169,7 @@ export function createPromptBrowserEditPanel(options) {
     async function saveCurrentPromptPayload(savePayload, options = {}) {
         thumbnailRevision++;
         thumbnailBusy++;
-        latestImageBtn.disabled = true;
+        pickThumbnailBtn.disabled = true;
         try {
             const result = await _savePrompt(savePayload);
             if (result?.success) {
@@ -2170,7 +2181,7 @@ export function createPromptBrowserEditPanel(options) {
             return result || { success: false };
         } finally {
             thumbnailBusy--;
-            latestImageBtn.disabled = thumbnailBusy > 0 || imagePending;
+            pickThumbnailBtn.disabled = thumbnailBusy > 0 || imagePending;
         }
     }
 
@@ -2259,7 +2270,7 @@ export function createPromptBrowserEditPanel(options) {
         border-radius: 4px;
         display: block;
     `;
-    thumbnailWrap.append(thumbnailImg, latestImageBtn);
+    thumbnailWrap.append(thumbnailImg, pickThumbnailBtn);
 
     promptBody.appendChild(thumbnailWrap);
 
@@ -2324,7 +2335,7 @@ export function createPromptBrowserEditPanel(options) {
         generateBtn.textContent = "Generating...";
         thumbnailRevision++;
         thumbnailBusy++;
-        latestImageBtn.disabled = true;
+        pickThumbnailBtn.disabled = true;
         try {
             const draftPromptData = {
                 prompt: text,
@@ -2352,7 +2363,7 @@ export function createPromptBrowserEditPanel(options) {
             await _showInfo("Generation Failed", String(err?.message || err));
         } finally {
             thumbnailBusy--;
-            latestImageBtn.disabled = thumbnailBusy > 0 || imagePending;
+            pickThumbnailBtn.disabled = thumbnailBusy > 0 || imagePending;
             generateBtn.disabled = false;
             generateBtn.textContent = "Generate Thumbnail";
         }

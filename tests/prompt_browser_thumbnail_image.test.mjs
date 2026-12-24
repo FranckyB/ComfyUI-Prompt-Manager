@@ -5,13 +5,16 @@ import test from "node:test";
 const hooks = `
 export async function resolve(specifier, context, next) {
   if (/\\/scripts\\/api\\.js$/.test(specifier)) {
-    return { url: "data:text/javascript,export const api = globalThis.__latestImageTest.api;", shortCircuit: true };
+    return { url: "data:text/javascript,export const api = globalThis.__thumbnailPickerTest.api;", shortCircuit: true };
   }
   if (/\\/scripts\\/app\\.js$/.test(specifier)) {
     return { url: "data:text/javascript,export const app = { registerExtension() {} };", shortCircuit: true };
   }
   if (context.parentURL?.endsWith("/js/prompt_browser_edit.js") && specifier === "./fbui/controls.js") {
-    return { url: "data:text/javascript,export const button = (...args) => globalThis.__latestImageTest.button(...args); export const ICONS = { load: 'load' };", shortCircuit: true };
+    return { url: "data:text/javascript,export const button = (...args) => globalThis.__thumbnailPickerTest.button(...args); export const ICONS = { save: 'save' };", shortCircuit: true };
+  }
+  if (context.parentURL?.endsWith("/js/prompt_browser_edit.js") && specifier === "./file_browser.js") {
+    return { url: "data:text/javascript,export function createFileBrowserModal(...args) { return globalThis.__thumbnailPickerTest.openBrowser(...args); }", shortCircuit: true };
   }
   return next(specifier, context);
 }`;
@@ -57,22 +60,28 @@ globalThis.Image = class {
   height = 300;
   set src(value) { this.onload(); }
 };
-const testEnv = globalThis.__latestImageTest = {
-  listeners: {},
+const testEnv = globalThis.__thumbnailPickerTest = {
   api: {
-    addEventListener(name, handler) { testEnv.listeners[name] = handler; },
     fetchApi(...args) { return testEnv.fetch(...args); },
   },
-  button(text, { onClick }) {
+  button(text, { icon, title, onClick }) {
     const element = new Element("button");
     element.textContent = text;
+    element.icon = icon;
+    element.title = title || "";
     element.click = onClick;
     return element;
   },
+  openBrowser(...args) {
+    testEnv.browserCalls.push(args);
+    testEnv.pickFile = args[1];
+    testEnv.sourceFolder = args[2];
+    testEnv.browserOptions = args[3];
+  },
+  browserCalls: [],
 };
 
 const { createPromptBrowserEditPanel } = await import("../js/prompt_browser_edit.js");
-const { getLatestSavedImage } = await import("../js/prompt_latest_image.js");
 
 function find(element, predicate) {
   if (predicate(element)) return element;
@@ -85,6 +94,8 @@ function find(element, predicate) {
 
 async function setup(options = {}) {
   const state = { messages: [], saves: [], fetches: [], changes: 0 };
+  testEnv.browserCalls = [];
+  testEnv.pickFile = null;
   testEnv.fetch = async (url) => {
     state.fetches.push(url);
     return { ok: true, blob: async () => new Blob(["image"], { type: "image/png" }) };
@@ -101,59 +112,49 @@ async function setup(options = {}) {
   document.body.appendChild(panel.element);
   await panel.loadDraft({ category: "Test", name: "Draft", text: "hello" });
   state.panel = panel;
-  state.useImage = find(panel.element, (element) => element.attributes["aria-label"] === "Use latest saved image from Save Image+");
+  state.pickImage = find(panel.element, (element) => element.attributes["aria-label"] === "Choose an image from the output folder");
   state.save = find(panel.element, (element) => element.tagName === "button" && element.textContent === "Save");
   return state;
 }
 
-function output(node, images) {
-  testEnv.listeners.executed({ detail: { node, output: { saved_images: images, compare_images: [], compare_paired: [false] } } });
-}
-
-test("no saved image is explained and never affects saving", async () => {
+test("the floppy disk button opens the file browser on the output folder", async () => {
   const state = await setup();
-  await state.useImage.click();
-  assert.equal(state.messages.at(-1)[0], "No Saved Image");
+  assert.equal(state.pickImage.parentNode.tagName, "div");
+  assert.ok(state.pickImage.parentNode.children.some((element) => element.tagName === "img"));
+  assert.equal(state.pickImage.style.position, "absolute");
+  assert.equal(state.pickImage.style.left, "8px");
+  assert.equal(state.pickImage.icon, "save");
+  await state.pickImage.click();
+  assert.equal(testEnv.browserCalls.length, 1);
+  assert.equal(testEnv.sourceFolder, "output");
+  assert.deepEqual(testEnv.browserOptions.allowedTypes, ["image"]);
   await state.save.click();
   assert.equal(state.saves.at(-1).thumbnail, null);
   assert.deepEqual(state.fetches, []);
 });
 
-test("tracks the last saved output and uses a preview for unsupported formats", async () => {
-  testEnv.listeners.executed({ detail: { node: 1, output: { images: [{ filename: "unrelated.png", type: "output" }] } } });
-  assert.equal(getLatestSavedImage(), null);
-  output("42", [
-    { filename: "first.png", type: "output" },
-    { filename: "last.exr", subfolder: "foo & bar", type: "output", preview: { filename: "preview.png", type: "temp", subfolder: "" } },
-  ]);
-  output("43", [{ filename: "temporary.png", type: "temp" }]);
+test("the selected image becomes the pending thumbnail", async () => {
   const state = await setup();
-  assert.equal(state.useImage.parentNode.tagName, "div");
-  assert.ok(state.useImage.parentNode.children.some((element) => element.tagName === "img"));
-  assert.equal(state.useImage.style.position, "absolute");
-  assert.equal(state.useImage.style.left, "8px");
-  await state.save.click();
-  assert.equal(state.fetches.length, 0);
-  await state.useImage.click();
+  await state.pickImage.click();
+  await testEnv.pickFile("/mnt/output/picked.png");
   const thumbnail = state.panel.getCurrentPromptDraft().thumbnail;
   assert.equal(thumbnail, "data:image/jpeg;base64,thumbnail");
   assert.ok(find(state.panel.element, (el) => el.tagName === "img" && el.src === thumbnail));
-  assert.equal(find(state.panel.element, (el) => el.textContent.includes("Save Image+ #42:")), null);
   const url = new URL(state.fetches[0], "http://example.test");
-  assert.equal(url.searchParams.get("filename"), "preview.png");
-  assert.equal(url.searchParams.get("type"), "temp");
+  assert.equal(url.pathname, "/prompt-extractor/path-browser/file");
+  assert.equal(url.searchParams.get("path"), "/mnt/output/picked.png");
   await state.save.click();
   assert.equal(state.saves.at(-1).thumbnail, thumbnail);
   assert.equal(state.changes, 1);
 });
 
-test("later outputs replace the reference and unavailable images preserve the draft", async () => {
-  output("7", [{ filename: "new.png", type: "output", subfolder: "out" }]);
+test("an unavailable image preserves the draft", async () => {
   const state = await setup();
-  await state.useImage.click();
-  assert.match(state.fetches[0], /filename=new.png/);
+  await state.pickImage.click();
+  await testEnv.pickFile("/mnt/output/first.png");
+  assert.match(state.fetches[0], /first\.png/);
   testEnv.fetch = async () => ({ ok: false, status: 404 });
-  await state.useImage.click();
+  await testEnv.pickFile("/mnt/output/missing.png");
   assert.match(state.messages.at(-1)[1], /404/);
   assert.equal(state.panel.getCurrentPromptDraft().thumbnail, "data:image/jpeg;base64,thumbnail");
   await state.save.click();
@@ -164,14 +165,16 @@ test("a delayed fetch cannot overwrite another draft or a save", async () => {
   const state = await setup();
   let release;
   testEnv.fetch = () => new Promise((resolve) => { release = resolve; });
-  const useImage = state.useImage.click();
+  await state.pickImage.click();
+  const useImage = testEnv.pickFile("/mnt/output/picked.png");
   await state.panel.loadDraft({ category: "Test", name: "Other", text: "other" });
   release({ ok: true, blob: async () => new Blob(["image"], { type: "image/png" }) });
   await useImage;
   assert.equal(state.panel.getCurrentPromptDraft().thumbnail, null);
   assert.equal(state.messages.at(-1)[0], "Thumbnail Not Applied");
 
-  const secondUse = state.useImage.click();
+  await state.pickImage.click();
+  const secondUse = testEnv.pickFile("/mnt/output/picked.png");
   await state.save.click();
   release({ ok: true, blob: async () => new Blob(["image"], { type: "image/png" }) });
   await secondUse;
@@ -183,15 +186,16 @@ test("generation prevents a pending image from replacing its thumbnail", async (
   const state = await setup({ generateThumbnail: () => new Promise((resolve) => { finishGeneration = resolve; }) });
   let release;
   testEnv.fetch = () => new Promise((resolve) => { release = resolve; });
-  const useImage = state.useImage.click();
+  await state.pickImage.click();
+  const useImage = testEnv.pickFile("/mnt/output/picked.png");
   const generate = find(state.panel.element, (el) => el.textContent === "Generate Thumbnail");
   const generation = generate.click();
   release({ ok: true, blob: async () => new Blob(["image"], { type: "image/png" }) });
   await useImage;
-  assert.equal(state.useImage.disabled, true);
+  assert.equal(state.pickImage.disabled, true);
   finishGeneration("data:image/jpeg;base64,generated");
   await generation;
-  assert.equal(state.useImage.disabled, false);
+  assert.equal(state.pickImage.disabled, false);
   assert.equal(state.panel.getCurrentPromptDraft().thumbnail, "data:image/jpeg;base64,generated");
 });
 
@@ -199,7 +203,8 @@ test("closing the panel while an image loads leaves the draft unchanged", async 
   const state = await setup();
   let release;
   testEnv.fetch = () => new Promise((resolve) => { release = resolve; });
-  const useImage = state.useImage.click();
+  await state.pickImage.click();
+  const useImage = testEnv.pickFile("/mnt/output/picked.png");
   state.panel.element.parentNode = null;
   release({ ok: true, blob: async () => new Blob(["image"], { type: "image/png" }) });
   await useImage;
