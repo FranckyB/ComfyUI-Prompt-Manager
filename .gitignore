@@ -20,7 +20,6 @@ wheels/
 *.egg-info/
 .installed.cfg
 *.egg
-test/
 
 # VS Code history extension
 .history/
@@ -35,4 +34,5 @@ ComfyUI-Prompt-Manager.code-workspace
 Thumbs.db
 
 # User data
-user/
+user
+test
